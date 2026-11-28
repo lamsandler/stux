@@ -1,0 +1,73 @@
+# stux
+
+Run many Claude Code sessions side by side, each on its own git worktree, inside a private tmux server.
+
+```sh
+cargo install --git <repo-url> stux     # or, from a clone: cargo install --path .
+cd myrepo && stux new fix-login --prompt "fix the login redirect"
+stux ls
+```
+
+Status: **M0**. Commands: `new`, `ls`, `rm` and plain `stux`. The board, spec viewer and orchestrator are planned; see [docs/SPEC.md](docs/SPEC.md).
+
+## Requirements
+
+- tmux 3.2 or newer
+- git 2.20 or newer
+- [Claude Code](https://claude.com/claude-code) (`claude` on PATH, or set `claude_bin`)
+- macOS or Linux
+
+## Quickstart
+
+```sh
+cd ~/code/myrepo
+stux new fix-login --prompt "fix the login redirect"   # new worktree + branch stux/fix-login, Claude starts in it
+stux new                                               # another session with a generated name
+stux new docs --no-attach                              # create without switching to it
+stux ls                                                # ID  NAME  PROJECT  BRANCH  STATUS
+stux ls --json                                         # same, machine-readable
+stux                                                   # attach (or `stux <id>` to jump to one session)
+stux rm fix-login                                      # kill the window + remove the worktree (branch is kept)
+stux rm fix-login --force                              # ... even if the worktree has uncommitted changes
+tmux -L stux kill-server                               # stop everything (worktrees and branches stay)
+```
+
+`rm` takes an exact id or name. `stux new` only attaches when it runs in a terminal, and never from inside a stux session.
+
+- **Projects:** the repo you run `stux new` in is registered automatically.
+- **Worktrees:** each one lives in `~/.stux/worktrees/<project>/<name>` on branch `stux/<name>`. If a name is taken, stux adds `-2`, `-3`, and so on.
+- **Statuses** in `stux ls`: `running`, `exited`, `detached` (no window), `trust?`.
+- **Workspace trust:** Claude asks you to trust every new worktree (`ls` shows `trust?`). Attach and choose **Yes, I trust this folder**; the default, *No, exit*, quits Claude, and stux never answers for you.
+
+## Keys
+
+stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untouched. Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-Space`) and then:
+
+| Key | Action |
+|---|---|
+| `h` / `l` | previous / next session |
+| `[` | scroll / copy mode (vi keys) |
+| `d` | detach (sessions keep running) |
+| `?` | help |
+| `C-Space` | send a literal `C-Space` |
+
+On macOS, `C-Space` is also the default "previous input source" shortcut. If it conflicts, change the leader.
+
+## Configuration
+
+Settings live in `~/.stux/config.toml` (or `$STUX_HOME/config.toml`), and every field is optional:
+
+```toml
+leader = "C-Space"
+claude_bin = "claude"
+claude_args = []                 # e.g. ["--permission-mode", "acceptEdits"]
+worktree_root = "~/.stux/worktrees"
+```
+
+## Development
+
+```sh
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+The integration tests need `tmux` and `git`. They run each test on its own tmux socket, with a temp `STUX_HOME` and a fake `claude` script.
