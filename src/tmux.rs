@@ -72,6 +72,8 @@ pub struct Window {
     pub stux_id: String,
     pub pane_id: String,
     pub dead: bool,
+    /// Claude exited and `_run` is showing its exit menu (`@stux_exited`).
+    pub exited: bool,
 }
 
 const SEP: &str = "\u{1f}";
@@ -81,7 +83,14 @@ pub fn list_windows(t: &Tmux) -> Result<Vec<Window>> {
     if !t.has_session() {
         return Ok(Vec::new());
     }
-    let fmt = ["#{window_id}", "#{@stux_id}", "#{pane_id}", "#{pane_dead}"].join(SEP);
+    let fmt = [
+        "#{window_id}",
+        "#{@stux_id}",
+        "#{pane_id}",
+        "#{pane_dead}",
+        "#{@stux_exited}",
+    ]
+    .join(SEP);
     let out = t.run(&["list-windows", "-a", "-F", &fmt])?;
     Ok(parse_windows(&out))
 }
@@ -91,11 +100,12 @@ fn parse_windows(out: &str) -> Vec<Window> {
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
             match f.as_slice() {
-                [w, id, p, dead] if !id.is_empty() => Some(Window {
+                [w, id, p, dead, exited] if !id.is_empty() => Some(Window {
                     window_id: w.to_string(),
                     stux_id: id.to_string(),
                     pane_id: p.to_string(),
                     dead: *dead == "1",
+                    exited: *exited == "1",
                 }),
                 _ => None,
             }
@@ -145,11 +155,12 @@ mod tests {
 
     #[test]
     fn parse_skips_untagged_windows() {
-        let out = format!("@1{SEP}{SEP}%0{SEP}0\n@2{SEP}a3f9{SEP}%1{SEP}1\n");
+        let out = format!("@1{SEP}{SEP}%0{SEP}0{SEP}\n@2{SEP}a3f9{SEP}%1{SEP}1{SEP}1\n");
         let w = parse_windows(&out);
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].stux_id, "a3f9");
         assert_eq!(w[0].window_id, "@2");
         assert!(w[0].dead);
+        assert!(w[0].exited);
     }
 }

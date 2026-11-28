@@ -41,8 +41,8 @@ bind -T stux ? display-popup -w 44 -h 14 -E "{help_cmd}"
 set -g status-left '[stux] '
 set -g status-left-length 20
 set -g status-right '{leader} ? help '
-set -g window-status-format ' #I:#W#{{?pane_dead, (exited),}} '
-set -g window-status-current-format '[#I:#W#{{?pane_dead, (exited),}}]'
+set -g window-status-format ' #I:#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} '
+set -g window-status-current-format '[#I:#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}}]'
 "#
     )
 }

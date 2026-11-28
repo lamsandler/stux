@@ -64,6 +64,8 @@ impl Env {
             .current_dir(&self.repo)
             .env("STUX_HOME", &self.home)
             .env("STUX_TMUX_SOCKET", &self.socket)
+            // Hermetic transcript lookup (`_run` checks it before resuming).
+            .env("CLAUDE_CONFIG_DIR", self.home.join("claude-config"))
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .output()
@@ -182,13 +184,88 @@ fn prompt_with_semicolons_and_newlines_arrives_intact() {
 }
 
 #[test]
-fn instantly_exiting_claude_leaves_dead_pane() {
+fn exited_claude_shows_menu_instead_of_dead_pane() {
     let e = Env::new("echo 'claude: bad flag' >&2; exit 3");
     e.stux_ok(&["new", "boom", "--no-attach"]);
     let s = e.wait_for_status("boom", "exited");
     let id = s["id"].as_str().unwrap();
-    let dead = e.tmux(&["list-windows", "-a", "-F", "#{@stux_id} #{pane_dead}"]);
-    assert!(dead.lines().any(|l| l == format!("{id} 1")), "{dead:?}");
+    let wins = e.tmux(&[
+        "list-windows",
+        "-a",
+        "-F",
+        "#{@stux_id} #{pane_dead} #{@stux_exited}",
+    ]);
+    // The pane stays alive (menu), flagged as exited.
+    assert!(wins.lines().any(|l| l == format!("{id} 0 1")), "{wins:?}");
+    let screen = wait_until(|| {
+        let c = e.tmux(&["capture-pane", "-p", "-t", &window_of(&e, id)]);
+        c.contains("resume this conversation").then_some(c)
+    });
+    assert!(screen.contains("exited with status 3"), "{screen}");
+}
+
+#[test]
+fn menu_r_relaunches_and_x_closes_window() {
+    let e = Env::new("exit 0");
+    e.stux_ok(&["new", "m", "--no-attach", "--prompt", "hello"]);
+    let id = e.wait_for_status("m", "exited")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first = e.argv(&id);
+    std::fs::remove_file(e.home.join(format!("argv-{id}"))).unwrap();
+    let w = window_of(&e, &id);
+    wait_until(|| {
+        let c = e.tmux(&["capture-pane", "-p", "-t", &w]);
+        c.contains("resume this conversation").then_some(())
+    });
+
+    // `r` with no transcript: fresh relaunch, new uuid, original prompt.
+    e.tmux(&["send-keys", "-t", &w, "r"]);
+    let second = e.argv(&id);
+    assert_eq!(second[0], "--session-id");
+    assert_ne!(first[1], second[1], "expected a new uuid");
+    assert_eq!(second.last().unwrap(), "hello");
+
+    // `x` closes the window; the session becomes detached, its worktree stays.
+    wait_until(|| {
+        let c = e.tmux(&["capture-pane", "-p", "-t", &w]);
+        (c.matches("resume this conversation").count() >= 2).then_some(())
+    });
+    e.tmux(&["send-keys", "-t", &w, "x"]);
+    let s = e.wait_for_status("m", "detached");
+    assert!(Path::new(s["worktree"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn menu_r_resumes_when_transcript_exists() {
+    let e = Env::new("exit 0");
+    e.stux_ok(&["new", "t", "--no-attach"]);
+    let id = e.wait_for_status("t", "exited")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let uuid = e.argv(&id)[1].clone();
+    let proj = e.home.join("claude-config/projects/-some-dir");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join(format!("{uuid}.jsonl")), "{}").unwrap();
+    std::fs::remove_file(e.home.join(format!("argv-{id}"))).unwrap();
+    let w = window_of(&e, &id);
+    wait_until(|| {
+        let c = e.tmux(&["capture-pane", "-p", "-t", &w]);
+        c.contains("resume this conversation").then_some(())
+    });
+    e.tmux(&["send-keys", "-t", &w, "r"]);
+    let argv = e.argv(&id);
+    assert_eq!(argv[0..2], ["--resume".to_string(), uuid]);
+}
+
+fn window_of(e: &Env, id: &str) -> String {
+    wait_until(|| {
+        e.tmux(&["list-windows", "-a", "-F", "#{@stux_id} #{window_id}"])
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{id} ")).map(str::to_string))
+    })
 }
 
 #[test]
@@ -295,7 +372,7 @@ fn leader_keys_are_bound_in_tmux() {
     let root = e.tmux(&["list-keys", "-T", "root"]);
     assert!(
         root.lines()
-            .any(|l| l.contains("C-Space") && l.contains("switch-client -T stux")),
+            .any(|l| l.contains("C-]") && l.contains("switch-client -T stux")),
         "{root}"
     );
     let table = e.tmux(&["list-keys", "-T", "stux"]);
@@ -330,7 +407,7 @@ fn leader_keys_are_bound_in_tmux() {
         root.lines()
             .any(|l| l.contains(" C-a ") && l.contains("switch-client"))
     );
-    assert!(!root.lines().any(|l| l.contains("C-Space")), "{root}");
+    assert!(!root.lines().any(|l| l.contains(" C-] ")), "{root}");
 }
 
 #[test]

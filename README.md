@@ -41,7 +41,7 @@ tmux -L stux kill-server                               # stop everything (worktr
 
 ## Keys
 
-stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untouched. Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-Space`) and then:
+stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untouched. Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-]`) and then:
 
 | Key | Action |
 |---|---|
@@ -49,16 +49,25 @@ stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untou
 | `[` | scroll / copy mode (vi keys) |
 | `d` | detach (sessions keep running) |
 | `?` | help |
-| `C-Space` | send a literal `C-Space` |
+| `C-]` | send a literal `C-]` |
 
-On macOS, `C-Space` is also the default "previous input source" shortcut. If it conflicts, change the leader.
+`C-]` is the default because Claude doesn't use it and macOS doesn't take it (`C-Space` switches input sources on macOS). If it's awkward on your keyboard layout, set `leader` in the config; `C-a` is a common choice.
+
+**When Claude exits** (`/exit`, a crash, a bad flag), the window stays open with a menu, and `ls` shows `exited`:
+
+| Key | Action |
+|---|---|
+| `r` | resume the conversation (or start it fresh if it never began) |
+| `s` | open a shell in the worktree; `exit` returns to the menu |
+| `d` | detach |
+| `x` | close the window (the worktree and branch stay; `stux rm` removes them) |
 
 ## Configuration
 
 Settings live in `~/.stux/config.toml` (or `$STUX_HOME/config.toml`), and every field is optional:
 
 ```toml
-leader = "C-Space"
+leader = "C-]"
 claude_bin = "claude"
 claude_args = []                 # e.g. ["--permission-mode", "acceptEdits"]
 worktree_root = "~/.stux/worktrees"

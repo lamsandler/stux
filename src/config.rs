@@ -17,7 +17,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            leader: "C-Space".into(),
+            leader: "C-]".into(),
             claude_bin: "claude".into(),
             claude_args: Vec::new(),
             worktree_root: None,
@@ -101,10 +101,12 @@ fn parse(text: &str) -> Result<Config> {
     Ok(cfg)
 }
 
-/// tmux key names: letters, digits and dashes (e.g. `C-Space`, `C-a`, `M-x`, `F12`).
+/// tmux key names: letters, digits, dashes and a few brackets/punctuation
+/// (e.g. `C-]`, `C-a`, `C-Space`, `M-x`, `F12`). Nothing tmux.conf would parse specially.
 fn validate_leader(k: &str) -> Result<()> {
-    if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        bail!("invalid leader {k:?}: use a tmux key name like \"C-Space\" or \"C-a\"");
+    let ok = |c: char| c.is_ascii_alphanumeric() || "-[]/^_.,".contains(c);
+    if k.is_empty() || !k.chars().all(ok) {
+        bail!("invalid leader {k:?}: use a tmux key name like \"C-]\" or \"C-a\"");
     }
     Ok(())
 }
@@ -126,7 +128,7 @@ mod tests {
     fn partial_config_uses_defaults() {
         let c: Config = toml::from_str("claude_bin = \"/x/claude\"").unwrap();
         assert_eq!(c.claude_bin, "/x/claude");
-        assert_eq!(c.leader, "C-Space");
+        assert_eq!(c.leader, "C-]");
         assert!(c.claude_args.is_empty());
     }
 }

@@ -1,10 +1,14 @@
 //! `stux _run <id> [--resume]`: the only command tmux ever runs (SPEC §7.2).
+//!
+//! `_run` stays alive as claude's parent. When claude exits (`/exit`, crash, bad flag) it shows a
+//! small menu instead of leaving a dead pane, so the user is never stuck without the leader key.
 
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use uuid::Uuid;
 
 use crate::claude::{self, Launch};
@@ -14,19 +18,46 @@ use crate::tmux::Tmux;
 
 pub fn run(id: &str, resume: bool) -> Result<()> {
     // 1. Tag our own window first. Plain `tmux` (no -L): $TMUX names the right server.
-    match std::env::var("TMUX_PANE") {
-        Ok(pane) => {
-            Tmux::inner().run(&["set-option", "-w", "-t", &pane, "@stux_id", id])?;
+    let pane = std::env::var("TMUX_PANE").ok();
+    match &pane {
+        Some(p) => {
+            Tmux::inner().run(&["set-option", "-w", "-t", p, "@stux_id", id])?;
         }
-        Err(_) => eprintln!("stux _run: TMUX_PANE not set; window not tagged"),
+        None => eprintln!("stux _run: TMUX_PANE not set; window not tagged"),
     }
 
     let ctx = Ctx::load_lenient()?;
-    // 2. Decide fresh vs resume. A never-started conversation has no transcript: relaunch
-    //    fresh with the original prompt under a new uuid.
-    let st = state::read(&ctx.home)?;
-    let mut s = st.session(id)?.clone();
-    let resume = if resume && !s.started {
+    // We share claude's terminal and process group: ignore the keyboard signals ourselves
+    // (children get the defaults back in `spawn`), so Ctrl-C reaches claude, not us.
+    for sig in JOB_SIGNALS {
+        unsafe { libc::signal(sig, libc::SIG_IGN) };
+    }
+    let tty = stty_get();
+
+    let mut resume = resume;
+    loop {
+        set_exited(pane.as_deref(), false);
+        let outcome = launch(&ctx, id, resume).and_then(wait);
+        stty_set(tty.as_deref());
+        set_exited(pane.as_deref(), true);
+        match outcome {
+            Ok(how) => println!("\n\x1b[1mclaude {how}\x1b[0m"),
+            Err(e) => eprintln!("\n\x1b[1mstux: {e:#}\x1b[0m"),
+        }
+        match menu(&ctx, id, pane.as_deref(), tty.as_deref())? {
+            Next::Resume => resume = true,
+            Next::Quit => return Ok(()),
+        }
+    }
+}
+
+/// Spawn claude for session `id` in its worktree.
+fn launch(ctx: &Ctx, id: &str, resume: bool) -> Result<Child> {
+    // Decide fresh vs resume. A conversation with no transcript can't be resumed:
+    // relaunch fresh with the original prompt under a new uuid.
+    let mut s = state::read(&ctx.home)?.session(id)?.clone();
+    let started = s.started || claude::transcript_exists(s.claude_session);
+    let resume = if resume && !started {
         eprintln!("stux: session {id} never started → fresh relaunch");
         let new_uuid = Uuid::new_v4();
         state::update(&ctx.home, |st| {
@@ -41,7 +72,7 @@ pub fn run(id: &str, resume: bool) -> Result<()> {
         resume
     };
 
-    // 3. Absolute claude path; our own dir first on PATH so `stux` resolves inside the session.
+    // Absolute claude path; our own dir first on PATH so `stux` resolves inside the session.
     let claude_bin = resolve_bin(&ctx.cfg.claude_bin)?;
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -49,7 +80,6 @@ pub fn run(id: &str, resume: bool) -> Result<()> {
         .context("locating the stux binary's directory")?;
     let path = prepend_path(&exe_dir, std::env::var_os("PATH"))?;
 
-    // 4. Build argv and exec.
     let display = format!("{}/{}", s.project, s.name);
     let claude_str = claude_bin.to_string_lossy();
     let argv = claude::argv(&Launch {
@@ -62,19 +92,163 @@ pub fn run(id: &str, resume: bool) -> Result<()> {
         extra_args: &ctx.cfg.claude_args,
         prompt: s.prompt.as_deref(),
     });
-    let err = Command::new(&argv[0])
-        .args(&argv[1..])
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
         .current_dir(&s.worktree)
-        .env("PATH", path)
-        .exec();
-    // Only reached on failure; remain-on-exit keeps this message visible in the pane.
-    Err(err).with_context(|| format!("exec {}", argv[0]))
+        .env("PATH", path);
+    spawn(cmd).with_context(|| format!("starting {}", argv[0]))
+}
+
+/// Keyboard signals the terminal sends to our whole process group.
+const JOB_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP];
+
+/// Spawn with default signal handling restored (ignored signals survive exec otherwise).
+fn spawn(mut cmd: Command) -> std::io::Result<Child> {
+    unsafe {
+        cmd.pre_exec(|| {
+            for sig in JOB_SIGNALS {
+                libc::signal(sig, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
+/// Wait for the child to exit. If it suspends itself (claude's Ctrl-Z), there is no shell to
+/// `fg` it, so offer to continue it instead of hanging.
+fn wait(child: Child) -> Result<String> {
+    let pid = child.id() as libc::pid_t;
+    loop {
+        let mut status = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
+        if r < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err).context("waiting for claude");
+        }
+        if libc::WIFSTOPPED(status) {
+            print!("\r\n[claude suspended — press any key to continue it]");
+            let _ = std::io::stdout().flush();
+            let _ = read_key();
+            // Continue the whole process group (claude and any children it stopped with it).
+            unsafe { libc::kill(0, libc::SIGCONT) };
+            continue;
+        }
+        if libc::WIFEXITED(status) {
+            return Ok(match libc::WEXITSTATUS(status) {
+                0 => "exited".into(),
+                c => format!("exited with status {c}"),
+            });
+        }
+        if libc::WIFSIGNALED(status) {
+            return Ok(format!("killed by signal {}", libc::WTERMSIG(status)));
+        }
+    }
+}
+
+enum Next {
+    Resume,
+    Quit,
+}
+
+const MENU: &str = "\
+  r  resume this conversation
+  s  open a shell in the worktree (exit it to come back here)
+  d  detach (everything keeps running)
+  x  close this window (worktree and branch are kept; `stux rm` removes them)";
+
+fn menu(ctx: &Ctx, id: &str, pane: Option<&str>, tty: Option<&str>) -> Result<Next> {
+    loop {
+        println!("\n{MENU}");
+        let Some(key) = read_key() else {
+            // No terminal to read from (shouldn't happen in tmux): don't spin.
+            bail!("no terminal; leaving the pane as is");
+        };
+        match key {
+            b'r' => return Ok(Next::Resume),
+            b's' => {
+                let s = state::read(&ctx.home)?.session(id)?.clone();
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+                println!("(shell in {} — `exit` to return)", s.worktree.display());
+                let mut cmd = Command::new(&shell);
+                cmd.current_dir(&s.worktree);
+                match spawn(cmd) {
+                    Ok(mut c) => {
+                        let _ = c.wait();
+                    }
+                    Err(e) => eprintln!("stux: starting {shell}: {e}"),
+                }
+                stty_set(tty);
+            }
+            b'd' => {
+                let _ = Tmux::inner().run(&["detach-client"]);
+            }
+            b'x' => {
+                if let Some(p) = pane {
+                    let _ = Tmux::inner().run(&["kill-window", "-t", p]);
+                }
+                return Ok(Next::Quit);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Mark the window as "claude exited" so `ls` and the status line can say so.
+fn set_exited(pane: Option<&str>, exited: bool) {
+    let Some(p) = pane else { return };
+    let args: &[&str] = if exited {
+        &["set-option", "-w", "-t", p, "@stux_exited", "1"]
+    } else {
+        &["set-option", "-w", "-u", "-t", p, "@stux_exited"]
+    };
+    let _ = Tmux::inner().run(args);
+}
+
+/// One keypress from the terminal, without waiting for Enter. `None` if stdin is closed.
+fn read_key() -> Option<u8> {
+    let saved = stty_get();
+    let _ = stty(&["-icanon", "-echo", "min", "1"]);
+    let mut b = [0u8; 1];
+    let n = std::io::stdin().read(&mut b);
+    stty_set(saved.as_deref());
+    match n {
+        Ok(1) => Some(b[0]),
+        _ => None,
+    }
+}
+
+fn stty(args: &[&str]) -> Option<String> {
+    let out = Command::new("stty")
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn stty_get() -> Option<String> {
+    stty(&["-g"])
+}
+
+/// Restore terminal settings (claude may exit with the terminal in raw mode).
+fn stty_set(saved: Option<&str>) {
+    match saved {
+        Some(s) => stty(&[s]),
+        None => stty(&["sane"]),
+    };
 }
 
 fn resolve_bin(bin: &str) -> Result<PathBuf> {
     let p = crate::paths::expand_tilde(bin);
     if p.components().count() > 1 {
-        // Resolve relative paths now: exec happens after chdir into the worktree.
+        // Resolve relative paths now: the child runs in the worktree.
         return p
             .canonicalize()
             .with_context(|| format!("claude_bin {bin:?} not found"));

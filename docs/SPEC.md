@@ -9,7 +9,7 @@ Target env: macOS / Linux, tmux ≥ 3.2 (dev box: tmux 3.6b), Claude Code CLI 2.
 ```sh
 cargo install stux
 cd myrepo && stux new fix-login --prompt "fix the login redirect"
-C-Space b      # board
+C-] b      # board
 ```
 
 ---
@@ -57,13 +57,13 @@ Prior art in Claude Code (verified in `claude --help`): `claude -w/--worktree [n
 - **tmux is the embedding engine.** Each Claude session is a window in one tmux session `stux` on a private server: `tmux -L stux -f $STUX_HOME/tmux.conf`. This is isolated from the user's own tmux.
 - **`stux` is the controller.** It handles the CLI, state, git worktrees and Claude launch, and runs a ratatui **board** inside a dedicated tmux window.
 - **Focus view is the native tmux window.** Claude's output is never re-rendered by stux, so there is no fidelity risk.
-- **User text never touches the tmux command line.** tmux only ever runs `stux _run <id>`, a shim that execs claude (§7).
+- **User text never touches the tmux command line.** tmux only ever runs `stux _run <id>`, a shim that runs claude as its child and shows an exit menu when it ends (§7).
 
 ```
 terminal ── tmux client (-L stux) ── tmux server "stux"
                                       └─ session "stux"
                                           ├─ window @stux_board → `stux _board` (ratatui)
-                                          ├─ window "fix-login" → `stux _run a3f9` ─exec→ claude (cwd = worktree)
+                                          ├─ window "fix-login" → `stux _run a3f9` ─spawn→ claude (cwd = worktree)
                                           └─ …
 stux CLI (user, or Claude's Bash tool) ── $STUX_HOME/state.json (file lock)
                                        └─ `tmux -L stux …`, `git worktree …`
@@ -137,7 +137,7 @@ struct Session {
 
 `config.toml` (everything optional):
 ```toml
-leader = "C-Space"            # focus-view prefix; macOS uses C-Space for input switching, change if needed
+leader = "C-]"                # focus-view prefix (C-Space is taken by macOS input switching)
 alt_bindings = false          # opt-in M-h / M-l / M-b without leader
 spec_viewer = "nvim -R"       # fallback chain: $STUX_SPEC_VIEWER, nvim -R, less -R
 spec_globs = ["SPEC.md", "docs/SPEC.md", "spec/**/*.md", "docs/*.md", "README.md"]
@@ -160,7 +160,7 @@ copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never 
    - Each card shows name, `orch` badge, branch, live status, `done` badge and "last output Ns ago".
    - The preview is the visible pane cropped above Claude's input box: everything from the last `────` rule down is dropped. If no rule is found, the top region is shown instead.
    - Each tick is **one** tmux process: it starts with the window listing used for live status and `@stux_id` lookup, then captures every visible card (`list-windows -a -F … \; capture-pane -p -e -t @1 \; display -p '<<<@1>>>' \; capture-pane …`). The tick is 500 ms. `stux ls` uses the same batched call.
-2. **Focus view**: the session's tmux window. A one-line status bar shows `stux │ <project>/<name> │ <branch> │ C-Space ? help`.
+2. **Focus view**: the session's tmux window. A one-line status bar shows `stux │ <project>/<name> │ <branch> │ C-] ? help`.
 3. **Spec viewer**: a tmux popup (90%×90%) running the viewer on the **first** file in the session's worktree that matches `spec_globs`. If nothing matches, the popup shows a message.
 
 ### 5.2 Modes
@@ -169,8 +169,8 @@ copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never 
 |---|---|---|
 | **Board** | board window | All keys are handled by stux (vim motions). |
 | **Passthrough** | focus view (default) | Every key goes to Claude. |
-| **Leader** | focus view, after `C-Space` | tmux key table `stux`. The next key runs one stux command, then you are back in passthrough. |
-| **Scroll** | focus view, `C-Space [` | tmux copy-mode, `mode-keys vi`. |
+| **Leader** | focus view, after `C-]` | tmux key table `stux`. The next key runs one stux command, then you are back in passthrough. |
+| **Scroll** | focus view, `C-] [` | tmux copy-mode, `mode-keys vi`. |
 
 stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim input mode for leaving insert.
 
@@ -193,7 +193,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `?` | help overlay |
 | `q` | detach client |
 
-**Focus view** (after `C-Space`)
+**Focus view** (after `C-]`)
 
 | Key | Action |
 |---|---|
@@ -205,7 +205,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `x` | kill this window (`confirm-before`) |
 | `d` | detach |
 | `?` | help popup |
-| `C-Space` | send a literal `C-Space` |
+| `C-]` | send a literal `C-]` |
 
 With `alt_bindings = true`, `M-h` / `M-l` / `M-b` also work without the leader. This is off by default because `M-b`/`M-f` are word motions in Claude's input.
 
@@ -257,7 +257,11 @@ tmux -L stux new-window -d -P -F '#{window_id}' -t stux: -n <name> -c <worktree>
      <abs path of current stux exe> _run <id>
 ```
 **Session identity is the window option `@stux_id`, never the window id.** tmux reissues window ids after a server restart (`@1` comes back), so a stored id could point at another session. stux stores no window id at all. Every lookup (live status, focus, `rm`, `kill`, `resume`) runs one `tmux list-windows -a -F '#{window_id} #{@stux_id} #{pane_dead}'` and matches on `@stux_id`. A window without `@stux_id` is either still starting or not stux's, and is ignored.
-`remain-on-exit on` is set **globally** in the generated `tmux.conf`, so a claude that dies instantly (bad flag, missing binary) leaves a dead pane with its error visible.
+`remain-on-exit on` is set **globally** in the generated `tmux.conf` as a backstop: if `_run` itself dies, the pane stays with its error visible.
+
+**Exit menu.** `_run` does not exec claude; it spawns it and waits. When claude exits (`/exit`, crash, bad flag), `_run` restores the terminal, sets the window option `@stux_exited` (shown as `exited` by `ls` and the status line), and offers `r` resume, `s` shell in the worktree, `d` detach, `x` close window. This keeps the user from being stuck in a dead pane when the leader key is unavailable. `_run` ignores SIGINT/SIGQUIT/SIGTSTP (it shares claude's process group) and restores the defaults in its children.
+
+**Started without hooks.** Until M2's hooks set `started`, `_run` also treats a conversation as started when its transcript `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<uuid>.jsonl` exists.
 Resume: look up the window by `@stux_id`. If there is one, run `tmux respawn-pane -k -t <window> -c <worktree> <stux> _run <id> --resume`; if there is none, run the §7.1 `new-window` command with `_run <id> --resume`.
 
 ### 7.2 `_run` shim (`commands/run.rs`)
@@ -410,9 +414,9 @@ The rules are that only `tmux.rs` spawns tmux, and only `claude.rs` builds claud
 
 | M | Scope | Done when |
 |---|---|---|
-| **M0** | `stux new [name] [--prompt]` (auto-registers repo), `stux` (start/attach), `stux ls`, `stux rm <id> [--force]`; `_run` shim; generated tmux.conf with leader `h`/`l`/`d`/`?` and global `remain-on-exit`; locked state file; trust spike. | `stux new foo --prompt "…"` in a repo → Claude on `stux/foo` in a fresh worktree; a prompt containing `;` and newlines arrives intact; the trust-dialog behaviour on worktrees is known and `ls` shows `trust?` if it appears; `C-Space l` cycles windows; `stux rm foo` cleans up. |
-| **M1** Board | `_board` with `@stux_board` window (recreated if killed), grid grouped by project/root, batched cropped previews, `hjkl`/`gg`/`G`/`w`/`b`, `Enter`, `C-Space b`, `/`, `?`, `x`. | Navigate 6+ sessions by keyboard only. |
-| **M2** Status & lifecycle | Hooks → `status/<id>`; `input!` / `trust?` highlighting; spec viewer (`s`, `C-Space s`, `stux spec`); `n` new from board; `resume`; `kill`; `project ls/rm`; `doctor`; `copy` files. | After `kill-server`, `stux` shows sessions as `detached`, a new session that reuses window id `@1` is never mistaken for an old one, and `r` resumes started conversations (fresh relaunch with prompt for unstarted ones); the board shows working/idle/input correctly; one user-level hook still fires alongside stux's hooks. |
+| **M0** | `stux new [name] [--prompt]` (auto-registers repo), `stux` (start/attach), `stux ls`, `stux rm <id> [--force]`; `_run` shim; generated tmux.conf with leader `h`/`l`/`d`/`?` and global `remain-on-exit`; locked state file; trust spike. | `stux new foo --prompt "…"` in a repo → Claude on `stux/foo` in a fresh worktree; a prompt containing `;` and newlines arrives intact; the trust-dialog behaviour on worktrees is known and `ls` shows `trust?` if it appears; `C-] l` cycles windows; `stux rm foo` cleans up. |
+| **M1** Board | `_board` with `@stux_board` window (recreated if killed), grid grouped by project/root, batched cropped previews, `hjkl`/`gg`/`G`/`w`/`b`, `Enter`, `C-] b`, `/`, `?`, `x`. | Navigate 6+ sessions by keyboard only. |
+| **M2** Status & lifecycle | Hooks → `status/<id>`; `input!` / `trust?` highlighting; spec viewer (`s`, `C-] s`, `stux spec`); `n` new from board; `resume`; `kill`; `project ls/rm`; `doctor`; `copy` files. | After `kill-server`, `stux` shows sessions as `detached`, a new session that reuses window id `@1` is never mistaken for an old one, and `r` resumes started conversations (fresh relaunch with prompt for unstarted ones); the board shows working/idle/input correctly; one user-level hook still fires alongside stux's hooks. |
 | **M3** Orchestrator v1 | `--orchestrator`, `spawn`, `done`, `wait`, `show`, `peek`; prompt templates; per-role `--allowedTools`; rm/kill guardrail. | An orchestrator splits a toy goal into 2 workers, `stux wait`s for them, and merges both branches. |
 
 ---
@@ -422,7 +426,7 @@ The rules are that only `tmux.rs` spawns tmux, and only `claude.rs` builds claud
 | Risk | Mitigation / fallback |
 |---|---|
 | Worktrees aren't trusted, so every new session needs one human keypress. | Visible `trust?` state; orchestrator prompt and README say so; a possible opt-in `auto_trust` later (`Down Enter`). |
-| `C-Space` is the macOS input-source shortcut, or the user's own tmux prefix. | `leader` is configurable; `doctor` and the README mention it. |
+| The leader clashes with the user's own tmux prefix or keyboard layout (`C-Space` was dropped as the default because macOS takes it for input switching). | `leader` is configurable; `doctor` and the README mention it. |
 | Nested tmux. | `tmux -L stux attach` works with `$TMUX` set to another server (verified 3.6b); `switch-client` when already inside the stux server. |
 | Preview cropping depends on Claude's UI (the `────` rule). | Fall back to the top region; the cropping is a single function with fixtures. |
 | `Accessing workspace` string changes in a Claude release. | The match string is one constant, covered by `doctor` docs; worst case is a missing `trust?` badge, not a hang caused by stux. |
@@ -443,7 +447,7 @@ Open question: whether a worktree of an already-trusted repo inherits trust (§8
 - **Integration (real tmux + git, no Claude)**:
   - Each test has a `tempfile` `STUX_HOME`, a throwaway repo, a unique socket, and `-f /dev/null` or the generated conf so the runner's tmux config can't leak in.
   - `claude_bin` points at a fake script that dumps its argv to a file and sleeps.
-  - Cases: a prompt with `;` and newlines survives; an instantly-exiting fake leaves a dead pane (`remain-on-exit`); `rm` refuses a dirty worktree; branch collision → `-2`; 10 concurrent `spawn`s leave state consistent; `kill-server` → `detached`, then a new session gets reused id `@1` and the old session stays `detached` (lookup by `@stux_id`); a fake claude that exits immediately, then `resume` → the fake's argv contains `--session-id` and the original prompt (`started == false`); with `started == true` it contains `--resume <uuid>`; the fake sees the stux exe dir on `PATH`; `stux hook` with a large stdin payload exits promptly; `wait` timeout returns exit code 2.
+  - Cases: a prompt with `;` and newlines survives; an instantly-exiting fake shows the exit menu and `ls` says `exited`; menu `r` relaunches fresh (no transcript) or resumes (transcript present), `x` closes the window; `rm` refuses a dirty worktree; branch collision → `-2`; 10 concurrent `spawn`s leave state consistent; `kill-server` → `detached`, then a new session gets reused id `@1` and the old session stays `detached` (lookup by `@stux_id`); a fake claude that exits immediately, then `resume` → the fake's argv contains `--session-id` and the original prompt (`started == false`); with `started == true` it contains `--resume <uuid>`; the fake sees the stux exe dir on `PATH`; `stux hook` with a large stdin payload exits promptly; `wait` timeout returns exit code 2.
   - A drop guard runs `kill-server`.
 - **Manual smoke test** per milestone with real `claude` (one trivial prompt).
 - **CI**: GitHub Actions, `ubuntu-latest` + `macos-latest` (`brew install tmux`); `fmt --check`, `clippy -D warnings`, `test`.

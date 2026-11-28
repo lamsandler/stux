@@ -55,7 +55,7 @@ pub fn statuses(t: &Tmux, sessions: &[Session]) -> Result<Vec<Live>> {
     let wins = windows_by_id(t)?;
     let alive: Vec<&str> = sessions
         .iter()
-        .filter_map(|s| wins.get(&s.id).filter(|w| !w.dead))
+        .filter_map(|s| wins.get(&s.id).filter(|w| !w.dead && !w.exited))
         .map(|w| w.pane_id.as_str())
         .collect();
     // A pane can vanish between list and capture (e.g. a concurrent `rm`): degrade to "running".
@@ -65,7 +65,7 @@ pub fn statuses(t: &Tmux, sessions: &[Session]) -> Result<Vec<Live>> {
         .iter()
         .map(|s| match wins.get(&s.id) {
             None => Live::Detached,
-            Some(w) if w.dead => Live::Exited,
+            Some(w) if w.dead || w.exited => Live::Exited,
             Some(w) => {
                 let screen = cap_by_pane.get(w.pane_id.as_str());
                 if screen.is_some_and(|c| c.contains(TRUST_MARKER)) {

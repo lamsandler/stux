@@ -17,6 +17,20 @@ pub struct Launch<'a> {
     pub prompt: Option<&'a str>,
 }
 
+/// Whether claude has written a transcript for `uuid`, i.e. the conversation can be resumed.
+/// Transcripts live at `<config dir>/projects/<encoded cwd>/<uuid>.jsonl`; we scan every
+/// project dir rather than depend on claude's cwd-encoding scheme.
+pub fn transcript_exists(uuid: Uuid) -> bool {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".claude")));
+    let Some(base) = base else { return false };
+    let file = format!("{uuid}.jsonl");
+    std::fs::read_dir(base.join("projects"))
+        .map(|dirs| dirs.flatten().any(|d| d.path().join(&file).is_file()))
+        .unwrap_or(false)
+}
+
 pub fn argv(l: &Launch) -> Vec<String> {
     let mut a = vec![l.claude.to_string()];
     if l.resume {
