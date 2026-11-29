@@ -96,7 +96,19 @@ Projects from the command line: `stux project add <path>`, `stux project ls [--j
 
 ## Keys inside a session
 
-stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untouched. Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-]`) and then:
+stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untouched.
+
+**Tabs:** the tab bar at the bottom is grouped by project, with the board always first:
+
+```
+◆ board │ stux: first-one try-it │ api: fix-login
+```
+
+- Each group shows the project name once, followed by its sessions, oldest first.
+- Windows you open yourself go at the end.
+- stux keeps this order when sessions are created, reopened or removed, and when a window closes on its own.
+
+Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-]`) and then:
 
 | Key | Action |
 |---|---|

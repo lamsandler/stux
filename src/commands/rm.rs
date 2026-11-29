@@ -49,5 +49,6 @@ pub fn remove(ctx: &Ctx, q: &str, force: bool) -> Result<Session> {
         st.sessions.retain(|x| x.id != s.id);
         Ok(())
     })?;
+    let _ = super::relayout(ctx, &t);
     Ok(s)
 }

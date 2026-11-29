@@ -181,7 +181,16 @@ copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never 
      - Resume: `resume_session`, which sends `r` to the exit menu, respawns a dead pane, or opens a detached session.
      - New: `create_session`, with the repo taken from the project.
      - Remove: `rm::remove`. The board checks for a dirty worktree first and asks for a second confirmation (`F`) before forcing.
-2. **Focus view**: the session's tmux window. The status bar shows `[stux]`, the window list, and `<leader> b board · <leader> ? help`, using the **configured** leader. Nothing in stux hard-codes the leader: the tmux status line, the leader help popup, the board footer and the board's `?` help all read `leader` from config.
+2. **Focus view**: the session's tmux window.
+   - **Tab bar:** grouped by project, `◆ board │ stux: first-one try-it │ api: fix-login`.
+     - **Order:** the board is always index 0. Then come the session windows grouped by project (projects in registration order, then sessions of unregistered projects; sessions by `created_at`), then untagged windows in their current order.
+     - **Labels:** a tmux format can't look at the previous window, so stux sets the window option `@stux_group` to the project name on the first window of each group and unsets it elsewhere. `window-status-format` renders a dim `│ <project>: ` prefix when it is set, then `◆ ` for the board, the window name (the session name) and the `(exited)` marker. The current window is reverse/bold. `window-status-separator` is empty.
+     - **`tmux::layout`:**
+       - One pure planner (`layout_plan`) plus one tmux call that moves every window to `10000+i` in the desired order, runs `move-window -r`, and sets the changed labels.
+       - It issues **no** command when order and labels are already right, which matters because `move-window` itself fires `window-linked`/`window-unlinked` (verified on tmux 3.6b; `-r` does not).
+       - The hook re-runs `_layout` after our own moves, finds nothing to do, and stops. An integration test checks the tab list is stable.
+     - **When it runs:** after `spawn_window` (new, adopt, reopening a detached session), after board recreation, after `rm`, on every `stux` start (so an existing server is regrouped at once), and from `set-hook -g window-unlinked "run-shell -b '<stux> _layout'"` for windows that close on their own. `_layout` is hidden and silent, and reads `STUX_HOME`/`STUX_TMUX_SOCKET` from the server's global env. `renumber-windows on` closes index gaps without firing link hooks.
+   - **Status bar:** shows `[stux]`, the window list, and `<leader> b board · <leader> ? help`, using the **configured** leader. Nothing in stux hard-codes the leader: the tmux status line, the leader help popup, the board footer and the board's `?` help all read `leader` from config.
 3. **Spec viewer**: a tmux popup (90%×90%) running the viewer on the **first** file in the session's worktree that matches `spec_globs`. If nothing matches, the popup shows a message.
 
 ### 5.2 Modes

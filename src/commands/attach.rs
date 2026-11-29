@@ -16,6 +16,8 @@ pub fn attach(ctx: &Ctx, id: Option<&str>) -> Result<()> {
         None => View::Projects,
     };
     let t = ensure_session(ctx, &view)?;
+    // Regroup the tabs of a server started by an older stux right away.
+    let _ = super::relayout(ctx, &t);
     let window = match id {
         Some(q) => open_session(ctx, &t, q)?,
         None => {

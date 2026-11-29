@@ -158,6 +158,9 @@ the project still has sessions.",
     /// Internal: the board UI (runs in the board window).
     #[command(name = "_board", hide = true)]
     Board,
+    /// Internal: regroup the tab bar (run by a tmux hook).
+    #[command(name = "_layout", hide = true)]
+    Layout,
     /// Internal: tmux entrypoint that runs claude for a session.
     #[command(name = "_run", hide = true)]
     Run {

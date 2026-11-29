@@ -223,6 +223,138 @@ pub fn capture_many(t: &Tmux, panes: &[&str]) -> Result<Vec<String>> {
     Ok(res)
 }
 
+/// A window of session `stux`, as the layout sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutWin {
+    pub window_id: String,
+    /// `@stux_id` ("" when untagged).
+    pub stux_id: String,
+    pub board: bool,
+    /// Current `@stux_group` label.
+    pub group: String,
+}
+
+/// What `layout` has to do.
+#[derive(Debug, Default, PartialEq)]
+pub struct LayoutPlan {
+    /// Desired window order (ids); empty when the current order is already right.
+    pub order: Vec<String>,
+    /// `(window_id, label)` for labels that change ("" = unset).
+    pub labels: Vec<(String, String)>,
+}
+
+/// Board first, then session windows grouped by project in `sessions` order
+/// (`(stux_id, project)`, already sorted), then everything else in its current order.
+/// The first window of each project group is labelled with the project name.
+pub fn layout_plan(current: &[LayoutWin], sessions: &[(String, String)]) -> LayoutPlan {
+    let mut desired: Vec<&LayoutWin> = current.iter().filter(|w| w.board).collect();
+    let mut labelled: Vec<(&LayoutWin, String)> = Vec::new();
+    let mut last_project: Option<&str> = None;
+    for (id, project) in sessions {
+        for w in current.iter().filter(|w| !w.board && w.stux_id == *id) {
+            let label = if last_project == Some(project.as_str()) {
+                String::new()
+            } else {
+                project.clone()
+            };
+            last_project = Some(project);
+            desired.push(w);
+            labelled.push((w, label));
+        }
+    }
+    let placed: Vec<String> = desired.iter().map(|w| w.window_id.clone()).collect();
+    desired.extend(current.iter().filter(|w| !placed.contains(&w.window_id)));
+
+    let mut plan = LayoutPlan::default();
+    let same = desired
+        .iter()
+        .map(|w| &w.window_id)
+        .eq(current.iter().map(|w| &w.window_id));
+    if !same {
+        plan.order = desired.iter().map(|w| w.window_id.clone()).collect();
+    }
+    for w in &desired {
+        let want = labelled
+            .iter()
+            .find(|(l, _)| l.window_id == w.window_id)
+            .map_or(String::new(), |(_, label)| label.clone());
+        if w.group != want {
+            plan.labels.push((w.window_id.clone(), want));
+        }
+    }
+    plan
+}
+
+/// Reorder session `stux`'s windows and set the group labels (see `layout_plan`), in one tmux
+/// call. A no-op (no tmux command at all) when everything is already in place, so callers and
+/// the `window-unlinked` hook (which our own moves trigger) converge instead of looping.
+pub fn layout(t: &Tmux, sessions: &[(String, String)]) -> Result<()> {
+    if !t.has_session() {
+        return Ok(());
+    }
+    let fmt = [
+        "#{window_id}",
+        "#{@stux_id}",
+        "#{@stux_board}",
+        "#{@stux_group}",
+    ]
+    .join(SEP);
+    let out = t.run(&["list-windows", "-t", &format!("={SESSION}"), "-F", &fmt])?;
+    let current: Vec<LayoutWin> = out
+        .lines()
+        .filter_map(|l| match l.split(SEP).collect::<Vec<_>>().as_slice() {
+            [w, id, board, group] => Some(LayoutWin {
+                window_id: w.to_string(),
+                stux_id: id.to_string(),
+                board: *board == "1",
+                group: group.to_string(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let plan = layout_plan(&current, sessions);
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |cmd: Vec<String>| {
+        if !args.is_empty() {
+            args.push(";".into());
+        }
+        args.extend(cmd);
+    };
+    if !plan.order.is_empty() {
+        // Park every window at a fresh high index in the desired order, then renumber.
+        for (i, w) in plan.order.iter().enumerate() {
+            push(vec![
+                "move-window".into(),
+                "-s".into(),
+                w.clone(),
+                "-t".into(),
+                format!("={SESSION}:{}", 10_000 + i),
+            ]);
+        }
+        push(vec![
+            "move-window".into(),
+            "-r".into(),
+            "-t".into(),
+            format!("={SESSION}"),
+        ]);
+    }
+    for (w, label) in &plan.labels {
+        push(if label.is_empty() {
+            ["set-option", "-w", "-u", "-t", w, "@stux_group"]
+                .map(String::from)
+                .to_vec()
+        } else {
+            ["set-option", "-w", "-t", w, "@stux_group", label]
+                .map(String::from)
+                .to_vec()
+        });
+    }
+    if !args.is_empty() {
+        t.run(&args)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +372,66 @@ mod tests {
         assert!(w[0].exited);
         assert!(w[0].shell);
         assert_eq!(w[0].activity, 1_700_000_000);
+    }
+
+    fn w(id: &str, stux: &str, board: bool, group: &str) -> LayoutWin {
+        LayoutWin {
+            window_id: id.into(),
+            stux_id: stux.into(),
+            board,
+            group: group.into(),
+        }
+    }
+
+    fn sessions(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn layout_groups_by_project_board_first_untagged_last() {
+        // Interleaved creation order, a shell and the board somewhere in the middle.
+        let cur = [
+            w("@1", "a1", false, ""),
+            w("@9", "", false, ""),
+            w("@2", "b1", false, ""),
+            w("@0", "", true, ""),
+            w("@3", "a2", false, ""),
+            w("@4", "b2", false, "api"), // stale label
+        ];
+        let order = sessions(&[("a1", "stux"), ("a2", "stux"), ("b1", "api"), ("b2", "api")]);
+        let plan = layout_plan(&cur, &order);
+        assert_eq!(plan.order, ["@0", "@1", "@3", "@2", "@4", "@9"]);
+        assert_eq!(
+            plan.labels,
+            [
+                ("@1".to_string(), "stux".to_string()),
+                ("@2".into(), "api".into()),
+                ("@4".into(), "".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn layout_is_a_noop_when_already_in_place() {
+        let cur = [
+            w("@0", "", true, ""),
+            w("@1", "a1", false, "stux"),
+            w("@3", "a2", false, ""),
+            w("@2", "b1", false, "api"),
+            w("@9", "", false, ""),
+        ];
+        let order = sessions(&[("a1", "stux"), ("a2", "stux"), ("b1", "api")]);
+        assert_eq!(layout_plan(&cur, &order), LayoutPlan::default());
+        // After the first of a group closes, only the label moves.
+        let cur = [
+            w("@0", "", true, ""),
+            w("@3", "a2", false, ""),
+            w("@2", "b1", false, "api"),
+        ];
+        let plan = layout_plan(&cur, &order);
+        assert!(plan.order.is_empty());
+        assert_eq!(plan.labels, [("@3".to_string(), "stux".to_string())]);
     }
 }

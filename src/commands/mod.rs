@@ -33,6 +33,11 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Some(Cmd::Rm { id, force }) => rm::rm(&ctx, &id, force),
         Some(Cmd::Project(cmd)) => project::run(&ctx, cmd),
         Some(Cmd::Board) => crate::board::run(&ctx),
+        // Run by the `window-unlinked` hook: silent, never fails loudly.
+        Some(Cmd::Layout) => {
+            let _ = relayout(&ctx, &outer_tmux(&ctx));
+            Ok(())
+        }
         Some(Cmd::Run { .. }) => unreachable!("handled above"),
     }
 }
@@ -65,7 +70,7 @@ fn exe() -> Result<String> {
 pub fn ensure_session(ctx: &Ctx, initial: &crate::board::View) -> Result<Tmux> {
     std::fs::create_dir_all(&ctx.home)?;
     let conf = ctx.home.join("tmux.conf");
-    std::fs::write(&conf, tmux_conf::render(&ctx.cfg.leader))
+    std::fs::write(&conf, tmux_conf::render(&ctx.cfg.leader, &exe()?))
         .with_context(|| format!("writing {}", conf.display()))?;
     let t = outer_tmux(ctx);
     let fresh = !t.has_session();
@@ -112,6 +117,8 @@ fn set_global_env(ctx: &Ctx, t: &Tmux) -> Result<()> {
         &ctx.home.to_string_lossy(),
     ])?;
     t.run(&["set-environment", "-g", "STUX_TMUX_SOCKET", &ctx.socket])?;
+    // Inherited from a shell inside some stux session: not true for the server's windows.
+    let _ = t.run(&["set-environment", "-g", "-u", "STUX_SESSION_ID"]);
     Ok(())
 }
 
@@ -177,7 +184,28 @@ pub fn ensure_board(ctx: &Ctx, t: &Tmux) -> Result<String> {
     args.extend([exe()?, "_board".into()]);
     let w = t.run(&args)?.trim().to_string();
     tag_board(t, &w)?;
+    let _ = relayout(ctx, t);
     Ok(w)
+}
+
+/// Group the tab bar: board first, then session windows by project (registration order,
+/// sessions by creation), then anything else (`tmux::layout`).
+pub fn relayout(ctx: &Ctx, t: &Tmux) -> Result<()> {
+    let st = state::read(&ctx.home)?;
+    let mut order: Vec<(String, String)> = Vec::new();
+    let mut projects: Vec<&str> = st.projects.iter().map(|p| p.name.as_str()).collect();
+    // Sessions of an unregistered project still form a group, after the registered ones.
+    for s in &st.sessions {
+        if !projects.contains(&s.project.as_str()) {
+            projects.push(&s.project);
+        }
+    }
+    for p in projects {
+        let mut ss: Vec<_> = st.sessions.iter().filter(|s| s.project == p).collect();
+        ss.sort_by_key(|s| s.created_at);
+        order.extend(ss.iter().map(|s| (s.id.clone(), s.project.clone())));
+    }
+    crate::tmux::layout(t, &order)
 }
 
 /// Start `_run` for a session in a new window; returns the window id.
@@ -199,7 +227,10 @@ pub fn spawn_window(ctx: &Ctx, t: &Tmux, s: &Session, resume: bool) -> Result<St
     if resume {
         args.push("--resume".into());
     }
-    Ok(t.run(&args)?.trim().to_string())
+    let w = t.run(&args)?.trim().to_string();
+    // Window ids survive moves, so `w` stays valid.
+    let _ = relayout(ctx, t);
+    Ok(w)
 }
 
 /// Window showing session `q`; a detached session gets a new window that resumes it.

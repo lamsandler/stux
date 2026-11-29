@@ -14,7 +14,16 @@ const HELP: &[&str] = &[
     "press Enter to close",
 ];
 
-pub fn render(leader: &str) -> String {
+/// `exe`: absolute path of the stux binary, for the `window-unlinked` hook that re-groups the
+/// tabs when a window closes on its own.
+pub fn render(leader: &str, exe: &str) -> String {
+    // Quotes in the path would break the hook's quoting; skip the hook then (tabs are still
+    // re-grouped by every stux command).
+    let hook = if exe.contains(['\'', '"', '\\']) {
+        String::new()
+    } else {
+        format!("set-hook -g window-unlinked \"run-shell -b '{exe} _layout >/dev/null 2>&1'\"")
+    };
     // printf '%s\n' 'line' 'line' ... ; lines contain no single quotes.
     let lines: Vec<String> = HELP.iter().map(|l| format!("'{l}'")).collect();
     let help_cmd = format!("printf '%s\\n' {}; read _", lines.join(" "));
@@ -46,8 +55,13 @@ bind -T stux ? display-popup -w {help_w} -h {help_h} -E "{help_cmd}"
 set -g status-left '[stux] '
 set -g status-left-length 20
 set -g status-right '{leader} b board · {leader} ? help '
-set -g window-status-format ' #I:#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} '
-set -g window-status-current-format '[#I:#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}}]'
+# Tabs: `◆ board │ stux: first-one try-it │ api: fix-login`. stux keeps the windows grouped by
+# project and puts the project name in @stux_group on the first window of each group.
+set -g window-status-separator ''
+set -g renumber-windows on
+set -g window-status-format '#{{?#{{@stux_group}},#[fg=colour244]│ #{{@stux_group}}: #[default],}}#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} '
+set -g window-status-current-format '#{{?#{{@stux_group}},#[fg=colour244]│ #{{@stux_group}}: #[default],}}#[reverse,bold]#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}}#[default] '
+{hook}
 "##
     )
 }
@@ -57,8 +71,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn layout_hook_and_group_labels() {
+        let c = render("C-a", "/x/stux");
+        assert!(c.contains(
+            "set-hook -g window-unlinked \"run-shell -b '/x/stux _layout >/dev/null 2>&1'\""
+        ));
+        assert!(c.contains("│ #{@stux_group}: "));
+        assert!(!render("C-a", "/x/it's/stux").contains("set-hook"));
+    }
+
+    #[test]
     fn board_key_revives_dead_board_and_help_fits() {
-        let c = render("C-a");
+        let c = render("C-a", "/bin/stux");
         assert!(c.contains("respawn-pane -k -t #{window_id}"), "{c}");
         let longest = HELP.iter().map(|l| l.chars().count()).max().unwrap();
         assert!(c.contains(&format!("-w {} -h {}", longest + 4, HELP.len() + 3)));
@@ -66,7 +90,7 @@ mod tests {
 
     #[test]
     fn conf_has_leader_table_and_remain_on_exit() {
-        let c = render("C-a");
+        let c = render("C-a", "/bin/stux");
         assert!(c.contains("set -g remain-on-exit on"));
         assert!(c.contains("bind -n C-a switch-client -T stux"));
         for k in [
