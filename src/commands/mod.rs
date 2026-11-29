@@ -85,7 +85,7 @@ pub fn ensure_session(ctx: &Ctx) -> Result<Tmux> {
         args.extend(window_env(ctx));
         args.extend([exe()?, "_board".into()]);
         let w = t.run(&args)?;
-        t.run(&["set-option", "-w", "-t", w.trim(), "@stux_board", "1"])?;
+        tag_board(&t, w.trim())?;
         set_global_env(ctx, &t)?;
     }
     Ok(t)
@@ -104,24 +104,56 @@ fn set_global_env(ctx: &Ctx, t: &Tmux) -> Result<()> {
     Ok(())
 }
 
+/// Identifies the stux binary on disk (path + mtime), so a board started by an older build
+/// can be noticed and restarted after `cargo install`.
+fn build_stamp() -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return String::new();
+    };
+    let mtime = std::fs::metadata(&exe)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    format!("{}@{mtime}", exe.display())
+}
+
+fn tag_board(t: &Tmux, w: &str) -> Result<()> {
+    t.run(&["set-option", "-w", "-t", w, "@stux_board", "1"])?;
+    t.run(&[
+        "set-option",
+        "-w",
+        "-t",
+        w,
+        "@stux_board_build",
+        &build_stamp(),
+    ])?;
+    Ok(())
+}
+
 /// The board window's id; recreates it (as the first window) if it was killed,
-/// and restarts it if its process died.
+/// and restarts it if its process died or it runs an older stux build.
 pub fn ensure_board(ctx: &Ctx, t: &Tmux) -> Result<String> {
+    const SEP: char = '\u{1f}';
     let out = t.run(&[
         "list-windows",
         "-t",
         &format!("={SESSION}"),
         "-F",
-        "#{window_id} #{@stux_board} #{pane_dead}",
+        "#{window_id}\u{1f}#{@stux_board}\u{1f}#{pane_dead}\u{1f}#{@stux_board_build}\u{1f}#{pane_id}",
     ])?;
     for line in out.lines() {
-        if let [w, "1", dead] = line.split(' ').collect::<Vec<_>>().as_slice() {
-            if *dead == "1" {
+        if let [w, "1", dead, build, pane] = line.split(SEP).collect::<Vec<_>>().as_slice() {
+            // Never restart the board from inside itself (e.g. its `n` creating a session).
+            let is_self = std::env::var("TMUX_PANE").is_ok_and(|p| p == *pane);
+            let stale = *build != build_stamp() && !is_self;
+            if *dead == "1" || stale {
                 let mut args: Vec<String> = vec!["respawn-pane".into(), "-k".into()];
                 args.extend(["-t".into(), w.to_string()]);
                 args.extend(window_env(ctx));
                 args.extend([exe()?, "_board".into()]);
                 t.run(&args)?;
+                tag_board(t, w)?;
             }
             return Ok(w.to_string());
         }
@@ -133,7 +165,7 @@ pub fn ensure_board(ctx: &Ctx, t: &Tmux) -> Result<String> {
     args.extend(window_env(ctx));
     args.extend([exe()?, "_board".into()]);
     let w = t.run(&args)?.trim().to_string();
-    t.run(&["set-option", "-w", "-t", &w, "@stux_board", "1"])?;
+    tag_board(t, &w)?;
     Ok(w)
 }
 

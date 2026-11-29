@@ -173,3 +173,22 @@ fn short_help_is_short_long_help_has_keys() {
     }
     assert!(!long.contains("_run") && !long.contains("_board"));
 }
+
+#[test]
+fn board_from_an_older_build_is_restarted() {
+    let e = Env::new("exec sleep 60");
+    let _ = e.stux(&[]);
+    let (w, _) = board(&e).expect("board window");
+    let pid = |e: &Env| e.tmux(&["display-message", "-p", "-t", &w, "#{pane_pid}"]);
+    let before = pid(&e);
+    // Same build: left alone.
+    let _ = e.stux(&[]);
+    assert_eq!(pid(&e), before);
+    // Pretend the board was started by an older binary.
+    e.tmux(&["set-option", "-w", "-t", &w, "@stux_board_build", "old"]);
+    let _ = e.stux(&[]);
+    wait_until(|| (pid(&e) != before).then_some(()));
+    let build = e.tmux(&["show-options", "-wv", "-t", &w, "@stux_board_build"]);
+    assert_ne!(build.trim(), "old");
+    board_shows(&e, &["No sessions yet."]);
+}
