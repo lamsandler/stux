@@ -57,13 +57,30 @@ stux new try-b --resume 3f2a --fork       # continue a copy; the original stays 
 
 ## The board
 
-Plain `stux` opens the **board**, your home screen. It shows every session as a card with its branch, status, age and the last lines of Claude's output, grouped by project.
-- **Scope:** inside a repo (or one of its worktrees) the board starts scoped to that project; anywhere else it shows all projects. `Tab` switches between the two, and the header always says which one you're in.
+Plain `stux` opens the **board**, your home screen. It has two levels, and the header shows where you are (`stux › projects`, `stux › api`):
+- **Projects:** one row per repo stux knows, with its path, session counts (`3 running · 1 exited`) and last activity.
+- **Sessions:** one project's sessions as cards with branch, status, age and the last lines of Claude's output.
+- **Landing:** inside a registered repo (or one of its worktrees) `stux` opens that project's sessions; anywhere else it opens the projects list.
 - **Lifecycle:** the board is always the first window. If you kill it, the next `stux` brings it back.
+
+**Projects level**
 
 | Key | Action |
 |---|---|
-| `h` `j` `k` `l` / arrows | move |
+| `j` / `k`, `gg` / `G` | move |
+| `Enter` / `l` | open the project's sessions |
+| `n` | new session in that project (same flow as below) |
+| `A` | add a project: type a path (`~` works, `Tab` completes directories); it must be a git repo with at least one commit. You land in its sessions view |
+| `x` | unregister the project (`y/N`; refused while it has sessions; the repo itself is never touched) |
+| `/` , `Esc` | filter by name or path, clear the filter |
+| `Tab` / `a` | all projects' sessions on one screen |
+
+**Sessions level**
+
+| Key | Action |
+|---|---|
+| `Esc` / `-` | up to the projects list (`Esc` clears an active filter first) |
+| `h` `j` `k` `l` / arrows | move; `h` at the left edge also goes up |
 | `gg` / `G` | first / last session |
 | `w` / `b` | next / previous project |
 | `Enter` / `i` | open the session; detached sessions (e.g. after a reboot) are resumed |
@@ -72,8 +89,10 @@ Plain `stux` opens the **board**, your home screen. It shows every session as a 
 | `x` | remove the session (asks `y/N`; a dirty worktree asks again, `F` forces) |
 | `/` , `Esc` | filter, clear the filter |
 | `Tab` / `a` | this project / all projects |
-| `?` | help |
-| `q` | detach (everything keeps running) |
+| `?` | help (both levels) |
+| `q` | detach (both levels; everything keeps running) |
+
+Projects from the command line: `stux project add <path>`, `stux project ls [--json]`, `stux project rm <name>`. These follow the same rules.
 
 ## Keys inside a session
 

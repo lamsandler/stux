@@ -12,7 +12,7 @@ fn plain_stux_starts_server_with_board_first() {
     let (w, _) = board(&e).expect("board window");
     let first = e.tmux(&["list-windows", "-t", "=stux", "-F", "#{window_id}"]);
     assert_eq!(first.lines().next(), Some(w.as_str()));
-    board_shows(&e, &["stux", "No sessions yet."]);
+    board_shows(&e, &["› projects", "No projects yet."]);
 }
 
 #[test]
@@ -25,11 +25,11 @@ fn board_lists_sessions_scoped_to_cwd_project() {
         e.tmux(&["show-options", "-gv", "@stux_scope"]).trim(),
         "repo"
     );
-    board_shows(&e, &["project: repo", " alpha ", "stux/alpha"]);
+    board_shows(&e, &["stux  › repo", " alpha ", "stux/alpha"]);
     // From elsewhere: all projects.
     let _ = e.stux_in(&e.home, &[]);
     assert_eq!(e.tmux(&["show-options", "-gv", "@stux_scope"]).trim(), "");
-    board_shows(&e, &["all projects (1)", " alpha "]);
+    board_shows(&e, &["› projects", " repo ", "1 running"]);
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn enter_on_detached_session_reopens_it() {
         .unwrap();
     e.tmux(&["kill-window", "-t", &win]);
     e.wait_for_status("alpha", "detached");
-    board_shows(&e, &["detached"]);
+    board_shows(&e, &["detached", "stux/alpha"]);
     send(&e, &["Enter"]);
     wait_until(|| has_window_for(&e, &id).then_some(()));
     e.wait_for_status("alpha", "running");
@@ -90,7 +90,7 @@ fn board_creates_and_removes_sessions() {
     board_shows(&e, &[" beta "]);
 
     // x → y removes the selected (first) card.
-    send(&e, &["Escape", "g", "g", "x", "y"]);
+    send(&e, &["g", "g", "x", "y"]);
     wait_until(|| (e.ls().len() == 1).then_some(()));
     assert_eq!(e.ls()[0]["name"], "beta");
 }
@@ -110,7 +110,7 @@ fn board_x_on_dirty_worktree_needs_force() {
     send(&e, &["n"]); // anything but F cancels
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(e.ls().len(), 1);
-    send(&e, &["Escape", "x", "y"]);
+    send(&e, &["x", "y"]);
     board_shows(&e, &["uncommitted changes"]);
     send(&e, &["F"]);
     wait_until(|| e.ls().is_empty().then_some(()));
@@ -161,10 +161,12 @@ fn short_help_is_short_long_help_has_keys() {
     let e = Env::new("exec sleep 60");
     let short = e.stux_ok(&["-h"]);
     let long = e.stux_ok(&["--help"]);
-    assert!(!short.contains("Board keys"), "{short}");
+    assert!(!short.contains("Board, projects level"), "{short}");
     assert!(short.contains("stux --help"));
     for needle in [
-        "Board keys",
+        "Board, projects level",
+        "Board, sessions level",
+        "stux project add",
         "leader = \"C-a\"",
         "config.toml",
         "stux new fix-login",
@@ -190,5 +192,5 @@ fn board_from_an_older_build_is_restarted() {
     wait_until(|| (pid(&e) != before).then_some(()));
     let build = e.tmux(&["show-options", "-wv", "-t", &w, "@stux_board_build"]);
     assert_ne!(build.trim(), "old");
-    board_shows(&e, &["No sessions yet."]);
+    board_shows(&e, &["No projects yet."]);
 }

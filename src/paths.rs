@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn stux_home() -> Result<PathBuf> {
     if let Some(h) = std::env::var_os("STUX_HOME").filter(|h| !h.is_empty()) {
@@ -70,6 +70,65 @@ pub fn short_id() -> String {
     format!("{:02x}{:02x}", b[0], b[1])
 }
 
+/// Resolve a path typed into the board: `~/…` and bare relative paths are relative to `home`
+/// (the board's own cwd is arbitrary), absolute paths stay as they are.
+pub fn resolve_input(input: &str, home: &Path) -> PathBuf {
+    let input = input.trim();
+    if input == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = input.strip_prefix("~/") {
+        home.join(rest)
+    } else if input.starts_with('/') {
+        PathBuf::from(input)
+    } else {
+        home.join(input)
+    }
+}
+
+/// Tab completion of directories for the board's path input (same rules as `resolve_input`).
+/// Returns the new input and, when ambiguous, the candidate names. A unique match gets a
+/// trailing `/`; several matches extend the input to their longest common prefix. Hidden
+/// directories are offered only when the typed prefix starts with `.`.
+pub fn complete_dir(input: &str, home: &Path) -> (String, Vec<String>) {
+    if input == "~" {
+        return ("~/".into(), Vec::new());
+    }
+    let (dir_text, prefix) = match input.rfind('/') {
+        Some(i) => (&input[..=i], &input[i + 1..]),
+        None => ("", input),
+    };
+    let dir = if dir_text.is_empty() {
+        home.to_path_buf()
+    } else {
+        resolve_input(dir_text, home)
+    };
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| {
+                    n.starts_with(prefix) && (prefix.starts_with('.') || !n.starts_with('.'))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    match names.as_slice() {
+        [] => (input.to_string(), Vec::new()),
+        [one] => (format!("{dir_text}{one}/"), Vec::new()),
+        many => {
+            let first = &many[0];
+            let lcp = (0..=first.len())
+                .rev()
+                .filter(|&n| first.is_char_boundary(n))
+                .find(|&n| many.iter().all(|m| m.starts_with(&first[..n])))
+                .unwrap_or(0);
+            (format!("{dir_text}{}", &first[..lcp]), names)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +159,48 @@ mod tests {
             assert_eq!(slugify(&n), n);
             assert_eq!(short_id().len(), 4);
         }
+    }
+
+    #[test]
+    fn complete_dir_unique_common_prefix_hidden_and_tilde() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for d in [
+            "code/alpha",
+            "code/alps",
+            "code/beta",
+            "code/.hidden",
+            "docs",
+        ] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join("code/alpine.txt"), "").unwrap(); // files are ignored
+        assert_eq!(complete_dir("~", home), ("~/".into(), vec![]));
+        assert_eq!(complete_dir("~/co", home), ("~/code/".into(), vec![]));
+        assert_eq!(
+            complete_dir("co", home),
+            ("code/".into(), vec![]),
+            "relative to home"
+        );
+        let (s, c) = complete_dir("~/code/al", home);
+        assert_eq!(s, "~/code/alp");
+        assert_eq!(c, ["alpha", "alps"]);
+        assert_eq!(complete_dir("~/code/b", home).0, "~/code/beta/");
+        let (s, c) = complete_dir("~/code/", home);
+        assert_eq!(s, "~/code/");
+        assert_eq!(c, ["alpha", "alps", "beta"], "hidden dirs skipped");
+        assert_eq!(complete_dir("~/code/.h", home).0, "~/code/.hidden/");
+        let abs = format!("{}/do", home.display());
+        assert_eq!(
+            complete_dir(&abs, home).0,
+            format!("{}/docs/", home.display())
+        );
+        assert_eq!(complete_dir("~/nope/x", home), ("~/nope/x".into(), vec![]));
+        assert_eq!(
+            resolve_input("~/code/alpha/", home),
+            home.join("code/alpha/")
+        );
+        assert_eq!(resolve_input("/abs", home), PathBuf::from("/abs"));
+        assert_eq!(resolve_input("rel", home), home.join("rel"));
     }
 }

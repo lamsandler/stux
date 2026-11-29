@@ -56,6 +56,17 @@ pub fn branch_exists(repo: &Path, branch: &str) -> bool {
     .is_ok()
 }
 
+/// stux branches from a commit, so an empty repo can't host sessions yet.
+pub fn ensure_has_commits(repo: &Path) -> Result<()> {
+    if git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        bail!(
+            "{} has no commits yet; make a first commit so stux has something to branch from",
+            repo.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn worktree_add(repo: &Path, branch: &str, path: &Path, base: &str) -> Result<()> {
     if git(
         repo,
@@ -68,12 +79,7 @@ pub fn worktree_add(repo: &Path, branch: &str, path: &Path, base: &str) -> Resul
     )
     .is_err()
     {
-        if git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-            bail!(
-                "{} has no commits yet; make a first commit so stux has something to branch from",
-                repo.display()
-            );
-        }
+        ensure_has_commits(repo)?;
         bail!("base '{base}' is not a commit in {}", repo.display());
     }
     let p = path.to_string_lossy();

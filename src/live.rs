@@ -146,6 +146,7 @@ mod tests {
             dead: false,
             exited: false,
             shell: false,
+            activity: 0,
         };
         assert_eq!(
             status_of(Some(&w), Some(" Accessing workspace:")),

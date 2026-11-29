@@ -1,6 +1,7 @@
 //! Board model: cards grouped into project sections, vim navigation, modes. Pure — no I/O.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::HashMap;
 
 use crate::live::Live;
 
@@ -13,7 +14,54 @@ pub struct Card {
     pub status: Live,
     /// Seconds since the session was created.
     pub age: u64,
+    /// Seconds since its window last had output (None without a window).
+    pub idle: Option<u64>,
     pub preview: Vec<String>,
+}
+
+/// What the board shows. Stored in the tmux option `@stux_scope` so `stux` can pick the
+/// landing view: "" = projects, "*" = all sessions, otherwise one project's sessions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum View {
+    Projects,
+    All,
+    Project(String),
+}
+
+impl View {
+    pub fn to_option(&self) -> String {
+        match self {
+            View::Projects => String::new(),
+            View::All => "*".into(),
+            View::Project(p) => p.clone(),
+        }
+    }
+
+    pub fn from_option(s: &str) -> View {
+        match s.trim() {
+            "" => View::Projects,
+            "*" => View::All,
+            p => View::Project(p.to_string()),
+        }
+    }
+}
+
+/// One line of the projects view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectRow {
+    pub name: String,
+    /// Repo path for display (`~`-shortened).
+    pub repo: String,
+    /// Session counts: running, trust?, exited, detached.
+    pub counts: [usize; 4],
+    /// Seconds since the most recent output in any of its sessions.
+    pub last: Option<u64>,
+}
+
+impl ProjectRow {
+    pub fn sessions(&self) -> usize {
+        self.counts.iter().sum()
+    }
 }
 
 /// A recorded Claude conversation offered by the resume step of `n`.
@@ -57,6 +105,14 @@ pub enum Mode {
         id: String,
         name: String,
     },
+    /// `A`: type a path to a git repo; Tab completes directories.
+    AddProject {
+        path: String,
+        hints: Vec<String>,
+    },
+    ConfirmUnregister {
+        name: String,
+    },
     ConfirmForce {
         id: String,
         name: String,
@@ -90,7 +146,11 @@ pub enum Action {
         id: String,
         force: bool,
     },
-    SetScope(Option<String>),
+    SetScope(View),
+    /// Tab in the add-project input: complete this path.
+    Complete(String),
+    AddProject(String),
+    RmProject(String),
     Detach,
 }
 
@@ -99,7 +159,11 @@ pub struct App {
     pub cards: Vec<Card>,
     /// All registered projects, in registration order.
     pub projects: Vec<String>,
-    /// `Some(project)`: only that project; `None`: all projects.
+    /// Display paths of the projects' repos.
+    pub repos: HashMap<String, String>,
+    /// Showing the projects level instead of sessions.
+    pub projects_view: bool,
+    /// Sessions level: `Some(project)`: only that project; `None`: all projects.
     pub scope: Option<String>,
     pub filter: String,
     pub mode: Mode,
@@ -109,6 +173,7 @@ pub struct App {
     pub cols: usize,
     sec: usize,
     idx: usize,
+    proj_sel: usize,
     pending_g: bool,
 }
 
@@ -117,6 +182,8 @@ impl Default for App {
         App {
             cards: Vec::new(),
             projects: Vec::new(),
+            repos: HashMap::new(),
+            projects_view: true,
             scope: None,
             filter: String::new(),
             mode: Mode::Normal,
@@ -124,6 +191,7 @@ impl Default for App {
             cols: 1,
             sec: 0,
             idx: 0,
+            proj_sel: 0,
             pending_g: false,
         }
     }
@@ -131,12 +199,100 @@ impl Default for App {
 
 impl App {
     /// Replace the data, keeping the selection on the same session when it still exists.
-    pub fn set_data(&mut self, cards: Vec<Card>, projects: Vec<String>, scope: Option<String>) {
+    pub fn set_data(&mut self, cards: Vec<Card>, projects: Vec<String>, view: View) {
         let keep = self.selected().map(|c| c.id.clone());
+        let keep_project = self.selected_row().map(|r| r.name);
         self.cards = cards;
         self.projects = projects;
-        self.scope = scope.filter(|s| self.projects.contains(s));
+        match view {
+            View::Projects => self.projects_view = true,
+            View::All => (self.projects_view, self.scope) = (false, None),
+            // A project that no longer exists falls back to the projects view.
+            View::Project(p) if self.projects.contains(&p) => {
+                (self.projects_view, self.scope) = (false, Some(p))
+            }
+            View::Project(_) => self.projects_view = true,
+        }
         self.reselect(keep.as_deref());
+        self.select_project(keep_project.as_deref());
+    }
+
+    /// The current view, as stored in `@stux_scope`.
+    #[cfg(test)]
+    pub fn view(&self) -> View {
+        match (&self.projects_view, &self.scope) {
+            (true, _) => View::Projects,
+            (false, None) => View::All,
+            (false, Some(p)) => View::Project(p.clone()),
+        }
+    }
+
+    /// Projects level rows, filtered by name or repo path.
+    pub fn project_rows(&self) -> Vec<ProjectRow> {
+        let f = self.filter.to_lowercase();
+        self.projects
+            .iter()
+            .map(|p| {
+                let mut counts = [0; 4];
+                let mut last: Option<u64> = None;
+                for c in self.cards.iter().filter(|c| c.project == *p) {
+                    counts[match c.status {
+                        Live::Running => 0,
+                        Live::Trust => 1,
+                        Live::Exited => 2,
+                        Live::Detached => 3,
+                    }] += 1;
+                    if let Some(i) = c.idle {
+                        last = Some(last.map_or(i, |l| l.min(i)));
+                    }
+                }
+                ProjectRow {
+                    name: p.clone(),
+                    repo: self.repos.get(p).cloned().unwrap_or_default(),
+                    counts,
+                    last,
+                }
+            })
+            .filter(|r| {
+                f.is_empty()
+                    || r.name.to_lowercase().contains(&f)
+                    || r.repo.to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    pub fn proj_cursor(&self) -> usize {
+        self.proj_sel
+    }
+
+    pub fn selected_row(&self) -> Option<ProjectRow> {
+        self.project_rows().get(self.proj_sel).cloned()
+    }
+
+    fn select_project(&mut self, name: Option<&str>) {
+        let rows = self.project_rows();
+        if let Some(i) = name.and_then(|n| rows.iter().position(|r| r.name == n)) {
+            self.proj_sel = i;
+        }
+        self.proj_sel = self.proj_sel.min(rows.len().saturating_sub(1));
+    }
+
+    /// Up from sessions to projects, selecting the project we came from.
+    fn go_up(&mut self) -> Option<Action> {
+        let from = self.selected_project();
+        self.projects_view = true;
+        self.filter.clear();
+        self.select_project(from.as_deref());
+        Some(Action::SetScope(View::Projects))
+    }
+
+    /// Down from projects into one project's sessions.
+    pub fn open_project(&mut self, name: &str) -> Option<Action> {
+        self.projects_view = false;
+        self.scope = Some(name.to_string());
+        self.filter.clear();
+        (self.sec, self.idx) = (0, 0);
+        Some(Action::SetScope(View::Project(name.to_string())))
     }
 
     /// Visible sections: scope, then filter. Empty sections are kept only when not filtering
@@ -257,6 +413,7 @@ impl App {
             }
             Mode::Filter => {
                 let keep = self.selected().map(|c| c.id.clone());
+                let keep_project = self.selected_row().map(|r| r.name);
                 match k.code {
                     KeyCode::Esc => {
                         self.filter.clear();
@@ -270,7 +427,40 @@ impl App {
                     _ => {}
                 }
                 self.reselect(keep.as_deref());
+                self.select_project(keep_project.as_deref());
                 None
+            }
+            Mode::AddProject { mut path, .. } => match k.code {
+                KeyCode::Esc => {
+                    self.mode = Mode::Normal;
+                    None
+                }
+                KeyCode::Enter => {
+                    self.mode = Mode::Normal;
+                    (!path.trim().is_empty()).then_some(Action::AddProject(path))
+                }
+                KeyCode::Tab => Some(Action::Complete(path)),
+                KeyCode::Backspace => {
+                    path.pop();
+                    self.mode = Mode::AddProject {
+                        path,
+                        hints: Vec::new(),
+                    };
+                    None
+                }
+                KeyCode::Char(c) => {
+                    path.push(c);
+                    self.mode = Mode::AddProject {
+                        path,
+                        hints: Vec::new(),
+                    };
+                    None
+                }
+                _ => None,
+            },
+            Mode::ConfirmUnregister { name } => {
+                self.mode = Mode::Normal;
+                matches!(k.code, KeyCode::Char('y' | 'Y')).then_some(Action::RmProject(name))
             }
             Mode::NewName { project, mut name } => {
                 match k.code {
@@ -394,14 +584,86 @@ impl App {
                 self.mode = Mode::Normal;
                 matches!(k.code, KeyCode::Char('F')).then_some(Action::Rm { id, force: true })
             }
+            Mode::Normal if self.projects_view => self.projects_key(k.code),
             Mode::Normal => self.normal_key(k.code),
         }
+    }
+
+    fn add_project_mode(&mut self) {
+        self.mode = Mode::AddProject {
+            path: "~/".into(),
+            hints: Vec::new(),
+        };
+    }
+
+    fn projects_key(&mut self, code: KeyCode) -> Option<Action> {
+        let rows = self.project_rows();
+        let was_g = std::mem::take(&mut self.pending_g);
+        let last = rows.len().saturating_sub(1);
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => self.proj_sel = (self.proj_sel + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => self.proj_sel = self.proj_sel.saturating_sub(1),
+            KeyCode::Char('g') if was_g => self.proj_sel = 0,
+            KeyCode::Char('g') => self.pending_g = true,
+            KeyCode::Char('G') => self.proj_sel = last,
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
+                let name = rows.get(self.proj_sel)?.name.clone();
+                return self.open_project(&name);
+            }
+            KeyCode::Char('n') => match rows.get(self.proj_sel) {
+                Some(r) => {
+                    self.mode = Mode::NewName {
+                        project: r.name.clone(),
+                        name: String::new(),
+                    }
+                }
+                None => self.message = Some("no project yet: press A to add a repo".into()),
+            },
+            KeyCode::Char('A') => self.add_project_mode(),
+            KeyCode::Char('x') => {
+                if let Some(r) = rows.get(self.proj_sel) {
+                    if r.sessions() > 0 {
+                        self.message = Some(format!(
+                            "{} still has {} session(s); remove them first (x in its sessions view)",
+                            r.name,
+                            r.sessions()
+                        ));
+                    } else {
+                        self.mode = Mode::ConfirmUnregister {
+                            name: r.name.clone(),
+                        };
+                    }
+                }
+            }
+            KeyCode::Char('/') => self.mode = Mode::Filter,
+            KeyCode::Esc => {
+                let keep = rows.get(self.proj_sel).map(|r| r.name.clone());
+                self.filter.clear();
+                self.select_project(keep.as_deref());
+            }
+            KeyCode::Tab | KeyCode::Char('a') => {
+                self.projects_view = false;
+                self.scope = None;
+                self.filter.clear();
+                return Some(Action::SetScope(View::All));
+            }
+            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('q') => return Some(Action::Detach),
+            _ => {}
+        }
+        None
     }
 
     fn normal_key(&mut self, code: KeyCode) -> Option<Action> {
         let secs = self.sections();
         let was_g = std::mem::take(&mut self.pending_g);
         match code {
+            // `h` at the leftmost column (nothing further left) goes up to the projects view.
+            KeyCode::Char('h') | KeyCode::Left if self.idx.is_multiple_of(self.cols()) => {
+                return self.go_up();
+            }
+            KeyCode::Char('-') => return self.go_up(),
+            KeyCode::Char('A') => self.add_project_mode(),
             KeyCode::Char('h') | KeyCode::Left => self.move_left(),
             KeyCode::Char('l') | KeyCode::Right => self.move_right(&secs),
             KeyCode::Char('j') | KeyCode::Down => self.move_down(&secs),
@@ -449,6 +711,7 @@ impl App {
                 }
             }
             KeyCode::Char('/') => self.mode = Mode::Filter,
+            KeyCode::Esc if self.filter.is_empty() => return self.go_up(),
             KeyCode::Esc => {
                 let keep = self.selected().map(|c| c.id.clone());
                 self.filter.clear();
@@ -462,7 +725,10 @@ impl App {
                 let keep = self.selected().map(|c| c.id.clone());
                 self.scope = next.clone();
                 self.reselect(keep.as_deref());
-                return Some(Action::SetScope(next));
+                return Some(Action::SetScope(match next {
+                    Some(p) => View::Project(p),
+                    None => View::All,
+                }));
             }
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('q') => return Some(Action::Detach),
@@ -484,6 +750,7 @@ mod tests {
             branch: format!("stux/{name}"),
             status: Live::Running,
             age: 60,
+            idle: None,
             preview: vec![],
         }
     }
@@ -499,7 +766,11 @@ mod tests {
             .map(|c| card("p1", &c.to_string()))
             .collect();
         cards.extend(["x", "y"].map(|n| card("p2", n)));
-        a.set_data(cards, vec!["p1".into(), "p2".into(), "p3".into()], None);
+        a.set_data(
+            cards,
+            vec!["p1".into(), "p2".into(), "p3".into()],
+            View::All,
+        );
         a
     }
 
@@ -590,16 +861,19 @@ mod tests {
     fn scope_toggle_uses_selected_project() {
         let mut a = app();
         key(&mut a, "w");
-        assert_eq!(key(&mut a, "\t"), Some(Action::SetScope(Some("p2".into()))));
+        assert_eq!(
+            key(&mut a, "\t"),
+            Some(Action::SetScope(View::Project("p2".into())))
+        );
         assert_eq!(a.sections().len(), 1);
         assert_eq!(sel(&a), "x");
-        assert_eq!(key(&mut a, "a"), Some(Action::SetScope(None)));
+        assert_eq!(key(&mut a, "a"), Some(Action::SetScope(View::All)));
         assert_eq!(a.sections().len(), 3);
         assert_eq!(sel(&a), "x");
         // Scope from outside (the `stux` command) is applied on refresh.
         let cards = a.cards.clone();
         let projects = a.projects.clone();
-        a.set_data(cards, projects, Some("p1".into()));
+        a.set_data(cards, projects, View::Project("p1".into()));
         assert_eq!(a.sections()[0].project, "p1");
         assert_eq!(sel(&a), "a");
     }
@@ -658,7 +932,7 @@ mod tests {
         let mut cards = a.cards.clone();
         cards.insert(0, card("p2", "new"));
         let projects = a.projects.clone();
-        a.set_data(cards, projects, None);
+        a.set_data(cards, projects, View::All);
         assert_eq!(sel(&a), "x");
     }
 
@@ -735,5 +1009,142 @@ mod tests {
         a.mode = resume_mode(rows(1));
         key(&mut a, "\x1b");
         assert!(matches!(a.mode, Mode::NewPrompt { .. }));
+    }
+
+    /// Projects level over the same data as `app()`.
+    fn projects_app() -> App {
+        let mut a = app();
+        a.set_data(a.cards.clone(), a.projects.clone(), View::Projects);
+        a.repos.insert("p2".into(), "~/code/two".into());
+        a
+    }
+
+    fn row(a: &App) -> String {
+        a.selected_row().map_or("-".into(), |r| r.name)
+    }
+
+    #[test]
+    fn projects_level_lists_counts_and_opens_sessions() {
+        let mut a = projects_app();
+        assert!(a.projects_view);
+        let rows = a.project_rows();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].counts, [5, 0, 0, 0]);
+        assert_eq!(rows[2].sessions(), 0);
+        key(&mut a, "j");
+        assert_eq!(row(&a), "p2");
+        key(&mut a, "G");
+        assert_eq!(row(&a), "p3");
+        key(&mut a, "gg");
+        assert_eq!(row(&a), "p1");
+        key(&mut a, "j");
+        // Enter (or l) opens that project's sessions.
+        assert_eq!(
+            key(&mut a, "\n"),
+            Some(Action::SetScope(View::Project("p2".into())))
+        );
+        assert!(!a.projects_view);
+        assert_eq!(a.view(), View::Project("p2".into()));
+        assert_eq!(sel(&a), "x");
+        // `l` at the projects level opens too.
+        a.set_data(a.cards.clone(), a.projects.clone(), View::Projects);
+        assert_eq!(
+            key(&mut a, "l"),
+            Some(Action::SetScope(View::Project("p2".into())))
+        );
+    }
+
+    #[test]
+    fn up_to_projects_with_esc_dash_and_h_at_left_edge() {
+        let mut a = projects_app();
+        key(&mut a, "\n"); // open p1 (cols = 3: a b c / d e)
+        key(&mut a, "l");
+        assert_eq!(sel(&a), "b");
+        // h moves left inside the grid first...
+        assert_eq!(key(&mut a, "h"), None);
+        assert_eq!(sel(&a), "a");
+        // ...and goes up only at the left edge, selecting the project we came from.
+        assert_eq!(key(&mut a, "h"), Some(Action::SetScope(View::Projects)));
+        assert!(a.projects_view);
+        assert_eq!(row(&a), "p1");
+        key(&mut a, "j\n");
+        assert_eq!(key(&mut a, "-"), Some(Action::SetScope(View::Projects)));
+        assert_eq!(row(&a), "p2");
+        // Esc clears a filter first, then goes up.
+        key(&mut a, "\n/y\n");
+        assert_eq!(a.filter, "y");
+        assert_eq!(key(&mut a, "\x1b"), None);
+        assert!(!a.projects_view);
+        assert_eq!(key(&mut a, "\x1b"), Some(Action::SetScope(View::Projects)));
+    }
+
+    #[test]
+    fn projects_filter_n_x_and_tab() {
+        let mut a = projects_app();
+        key(&mut a, "/two\n");
+        assert_eq!(
+            a.project_rows().len(),
+            1,
+            "filter matches the repo path too"
+        );
+        assert_eq!(row(&a), "p2");
+        key(&mut a, "\x1b");
+        assert_eq!(a.project_rows().len(), 3);
+        assert_eq!(row(&a), "p2", "selection kept");
+        // x refuses while the project has sessions; allowed for an empty one.
+        assert_eq!(key(&mut a, "x"), None);
+        assert!(
+            a.message
+                .as_deref()
+                .unwrap()
+                .contains("still has 2 session")
+        );
+        assert_eq!(a.mode, Mode::Normal);
+        key(&mut a, "G");
+        assert_eq!(key(&mut a, "xy"), Some(Action::RmProject("p3".into())));
+        // n starts the usual new-session flow in the selected project.
+        key(&mut a, "n");
+        assert!(matches!(&a.mode, Mode::NewName { project, .. } if project == "p3"));
+        key(&mut a, "\x1b");
+        // Tab shows all projects' sessions.
+        assert_eq!(key(&mut a, "\t"), Some(Action::SetScope(View::All)));
+        assert_eq!(a.view(), View::All);
+    }
+
+    #[test]
+    fn add_project_input() {
+        let mut a = projects_app();
+        key(&mut a, "A");
+        assert!(matches!(&a.mode, Mode::AddProject { path, .. } if path == "~/"));
+        key(&mut a, "co");
+        assert_eq!(key(&mut a, "\t"), Some(Action::Complete("~/co".into())));
+        // The loop answers with the completion.
+        a.mode = Mode::AddProject {
+            path: "~/code/".into(),
+            hints: vec!["api".into(), "web".into()],
+        };
+        assert_eq!(
+            key(&mut a, "api\n"),
+            Some(Action::AddProject("~/code/api".into()))
+        );
+        assert_eq!(a.mode, Mode::Normal);
+        key(&mut a, "A");
+        assert_eq!(key(&mut a, "\x1b"), None);
+        assert_eq!(a.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn view_option_roundtrip() {
+        for v in [View::Projects, View::All, View::Project("api".into())] {
+            assert_eq!(View::from_option(&v.to_option()), v);
+        }
+        // A scope naming a project that is gone falls back to the projects view.
+        let mut a = app();
+        a.set_data(
+            a.cards.clone(),
+            a.projects.clone(),
+            View::Project("gone".into()),
+        );
+        assert!(a.projects_view);
     }
 }

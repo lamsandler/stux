@@ -77,6 +77,8 @@ pub struct Window {
     pub exited: bool,
     /// The exit menu's shell (`s`) is running (`@stux_shell`).
     pub shell: bool,
+    /// Unix time of the window's last output (`#{window_activity}`).
+    pub activity: u64,
 }
 
 const SEP: &str = "\u{1f}";
@@ -89,6 +91,7 @@ fn window_format() -> String {
         "#{pane_dead}",
         "#{@stux_exited}",
         "#{@stux_shell}",
+        "#{window_activity}",
     ]
     .join(SEP)
 }
@@ -169,13 +172,14 @@ fn parse_windows(out: &str) -> Vec<Window> {
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
             match f.as_slice() {
-                [w, id, p, dead, exited, shell] if !id.is_empty() => Some(Window {
+                [w, id, p, dead, exited, shell, activity] if !id.is_empty() => Some(Window {
                     window_id: w.to_string(),
                     stux_id: id.to_string(),
                     pane_id: p.to_string(),
                     dead: *dead == "1",
                     exited: *exited == "1",
                     shell: *shell == "1",
+                    activity: activity.parse().unwrap_or(0),
                 }),
                 _ => None,
             }
@@ -225,7 +229,9 @@ mod tests {
 
     #[test]
     fn parse_skips_untagged_windows() {
-        let out = format!("@1{SEP}{SEP}%0{SEP}0{SEP}{SEP}\n@2{SEP}a3f9{SEP}%1{SEP}1{SEP}1{SEP}1\n");
+        let out = format!(
+            "@1{SEP}{SEP}%0{SEP}0{SEP}{SEP}{SEP}5\n@2{SEP}a3f9{SEP}%1{SEP}1{SEP}1{SEP}1{SEP}1700000000\n"
+        );
         let w = parse_windows(&out);
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].stux_id, "a3f9");
@@ -233,5 +239,6 @@ mod tests {
         assert!(w[0].dead);
         assert!(w[0].exited);
         assert!(w[0].shell);
+        assert_eq!(w[0].activity, 1_700_000_000);
     }
 }

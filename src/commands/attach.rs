@@ -3,17 +3,23 @@ use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 
 use super::{ensure_board, ensure_session, open_session, project_for_cwd, set_scope};
+use crate::board::View;
 use crate::config::Ctx;
 use crate::tmux::{SESSION, Tmux};
 
 /// `stux [<id>]`: start the server if needed, then attach (or switch-client when already
 /// inside it) on the board — scoped to the current project — or on session `<id>`.
 pub fn attach(ctx: &Ctx, id: Option<&str>) -> Result<()> {
-    let t = ensure_session(ctx)?;
+    // Inside a registered repo: its sessions. Anywhere else: the projects view.
+    let view = match project_for_cwd(ctx) {
+        Some(p) => View::Project(p),
+        None => View::Projects,
+    };
+    let t = ensure_session(ctx, &view)?;
     let window = match id {
         Some(q) => open_session(ctx, &t, q)?,
         None => {
-            set_scope(&t, project_for_cwd(ctx).as_deref())?;
+            set_scope(&t, &view)?;
             ensure_board(ctx, &t)?
         }
     };

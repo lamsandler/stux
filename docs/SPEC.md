@@ -157,12 +157,23 @@ copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never 
 
 1. **Board** (`stux _board`, in the window tagged `@stux_board`). This is the home screen, and plain `stux` lands here.
    - **Lifecycle:** the board is the first window of session `stux`. `stux`, `stux new` and every server start recreate it (`new-window -b -t =stux:^`) if it was killed, and respawn it if its process died. `<leader> b` also revives a dead board with a bare `respawn-pane -k`, which works because `STUX_HOME` and `STUX_TMUX_SOCKET` are set in the server's global environment.
-   - **Layout:** one titled section per project, with cards in a grid (34×8 each, as many per row as fit). Projects without sessions still get a section with a "press n" hint, so `n` works there. When nothing is registered, an empty-state hint points to `stux new`. The view scrolls to keep the selection visible.
+   - **Two levels.** The header is a breadcrumb: `stux › projects`, `stux › <project>`, or `stux › all projects (N)`.
+     - **Projects level:**
+       - One row per registered project: the name, the repo path (`~`-shortened and cut from the left to fit), session counts by status (`3 running · 1 exited`, or `no sessions`), and `active 5m ago`, the newest `#{window_activity}` among its windows.
+       - Keys: `j`/`k`, `gg`/`G`, `Enter`/`l` (down into the project), `/` filters by name or path, `n` uses the usual new-session flow, `A` adds a project, `x` unregisters, `Tab` shows all sessions.
+       - With zero projects, an empty state says "Press A to add a repo, or run `stux new` inside one".
+     - **Sessions level:** one titled section per project, with cards in a grid (34×8 each, as many per row as fit). Projects without sessions still get a section with a "press n" hint. The view scrolls to keep the selection visible.
+       - Going up to projects: `Esc` (after clearing an active filter), `-`, or `h` at the left edge. `h` still moves left inside a row. The project you came from stays selected.
+     - **Add project (`A`):**
+       - Path input starting at `~/`. `~` and bare relative paths are resolved against `$HOME`, since the board's own cwd is arbitrary.
+       - `Tab` completes directories (`paths::complete_dir`, a pure function): a unique match gets a `/`, several matches extend the input to their longest common prefix and are listed above the footer, and hidden directories are offered only when the prefix starts with `.`.
+       - The path must be inside a git repo; it resolves to the main checkout, which needs at least one commit (same error as `stux new`). On error the input is kept for fixing. On success the board opens the new project's sessions.
+     - **Unregister (`x`):** `y/N`. Refused while the project still has sessions, and never touches the repo.
    - **Cards:** name (title, with the id on the right), live status (`running` / `trust?` / `exited` / `detached`), `created 3h ago`, branch, and a 4-line preview. The header counts the sessions in scope (`2 of 5 sessions` when scoped). M2 adds the `orch` and `done` badges.
-   - **Scope:** the board shows either one project or all of them. The source of truth is the global tmux option `@stux_scope` (a project name, or empty for all).
-     - `stux` sets it from the cwd: inside a registered repo or one of its worktrees, that project; anywhere else, all projects.
-     - `Tab`/`a` toggles it, between all projects and the selected card's project.
-     - The header always shows the current scope.
+   - **View / scope:** the source of truth is the global tmux option `@stux_scope`: `""` means the projects level, `*` means all sessions, and anything else is one project's sessions. Project names are slugs, so the encoding is unambiguous.
+     - `stux` sets it from the cwd: a registered repo or one of its worktrees gives that project; anywhere else gives the projects level.
+     - On a fresh server it is set in the same tmux invocation that starts the board (`start-server ; set-option … ; new-session …`), so the first frame is already right. `stux new` on a server that never had a view lands on its project.
+     - In the board, `Enter`/`Esc`/`Tab` change it, and every tick re-reads it. A scope naming a removed project falls back to the projects level.
    - **Preview:** the visible pane, cropped above Claude's input box (the upper of the two `────` rules framing it), blank lines dropped, last 4 lines. Without rules, the screen's tail is used. Previews are plain text; there is no ANSI and no `ansi-to-tui`.
    - **One tmux process per tick** (tick = 1 s, plus right after every action): `list-windows -a -F … ; display -p <m0> ; show-options -gqv @stux_scope ; display -p <m1> ; capture-pane -p -t <pane> ; display -p <m2> ; …`. Markers carry a random nonce. tmux stops at the first failing command (for example a pane that just closed), so partial output is used and missing captures simply show no preview. Captured panes are the ones alive in the previous tick.
    - **Actions** reuse the CLI code paths:
@@ -186,10 +197,24 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 
 ### 5.3 Keybindings
 
-**Board**
+**Board: projects level**
 
 | Key | Action |
 |---|---|
+| `j` / `k`, `gg` / `G` | move |
+| `Enter` / `l` | open the project's sessions |
+| `n` | new session in that project (the `n` flow below) |
+| `A` | add a project (path input, `Tab` completes) |
+| `x` | unregister (`y/N`; refused while it has sessions) |
+| `/` , `Esc` | filter by name or path, clear it |
+| `Tab` / `a` | all projects' sessions |
+| `?` , `q` | help, detach |
+
+**Board: sessions level**
+
+| Key | Action |
+|---|---|
+| `Esc` / `-` / `h` at the left edge | up to the projects level |
 | `h` `j` `k` `l` / arrows | move in the grid. `h`/`l` stay within a row. `j`/`k` cross into the next or previous project section, keeping the column (clamped) |
 | `gg` / `G` | first / last card |
 | `w` / `b` | next / previous project section (`b` goes to the start of the current section first) |
@@ -273,7 +298,9 @@ stux resume <id>                # `_run <id> --resume`: resumes if started, else
 stux rm <id> [--force] [--delete-branch]
                                 # kill window + `git worktree remove` (+ `git branch -d`)
 stux kill <id>                  # kill window only (M2)
-stux project ls | rm <name>     # (M2)
+stux project add <path>         # register the repo containing <path> (main checkout; needs a commit)
+stux project ls [--json]        # projects with session counts
+stux project rm <name>          # unregister; refused while it has sessions; repo untouched
 stux doctor                     # versions, leader conflict, sandbox warning, claude_args that disable hooks
                                 #   (--bare, --safe-mode, disableAllHooks) (M2)
 

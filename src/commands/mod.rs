@@ -1,6 +1,7 @@
 mod attach;
 mod ls;
 pub mod new;
+pub mod project;
 pub mod rm;
 mod run;
 
@@ -30,6 +31,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         }) => new::new(&ctx, name, prompt, base, resume, fork, no_attach),
         Some(Cmd::Ls { json }) => ls::ls(&ctx, json),
         Some(Cmd::Rm { id, force }) => rm::rm(&ctx, &id, force),
+        Some(Cmd::Project(cmd)) => project::run(&ctx, cmd),
         Some(Cmd::Board) => crate::board::run(&ctx),
         Some(Cmd::Run { .. }) => unreachable!("handled above"),
     }
@@ -58,7 +60,9 @@ fn exe() -> Result<String> {
 }
 
 /// Write tmux.conf, make sure the `stux` tmux session exists, and that it has a board window.
-pub fn ensure_session(ctx: &Ctx) -> Result<Tmux> {
+/// On a fresh server the board starts on `initial` (set in the same tmux call that starts the
+/// board, so its first frame already shows the right view).
+pub fn ensure_session(ctx: &Ctx, initial: &crate::board::View) -> Result<Tmux> {
     std::fs::create_dir_all(&ctx.home)?;
     let conf = ctx.home.join("tmux.conf");
     std::fs::write(&conf, tmux_conf::render(&ctx.cfg.leader))
@@ -77,9 +81,16 @@ pub fn ensure_session(ctx: &Ctx) -> Result<Tmux> {
         ensure_board(ctx, &t)?;
     } else {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ctx.home.clone());
-        let mut args: Vec<String> = ["new-session", "-d", "-P", "-F", "#{window_id}", "-s"]
-            .map(String::from)
-            .into();
+        let mut args: Vec<String> = vec![
+            "start-server".into(),
+            ";".into(),
+            "set-option".into(),
+            "-g".into(),
+            "@stux_scope".into(),
+            initial.to_option(),
+            ";".into(),
+        ];
+        args.extend(["new-session", "-d", "-P", "-F", "#{window_id}", "-s"].map(String::from));
         args.extend([SESSION.into(), "-n".into(), "board".into(), "-c".into()]);
         args.push(cwd.to_string_lossy().into_owned());
         args.extend(window_env(ctx));
@@ -246,8 +257,20 @@ pub fn project_for_cwd(ctx: &Ctx) -> Option<String> {
         .map(|p| p.name.clone())
 }
 
-/// Board scope: a project name, or "" for all projects.
-pub fn set_scope(t: &Tmux, project: Option<&str>) -> Result<()> {
-    t.run(&["set-option", "-g", "@stux_scope", project.unwrap_or("")])
+/// What the board shows (stored in `@stux_scope`; see `board::View`).
+pub fn set_scope(t: &Tmux, view: &crate::board::View) -> Result<()> {
+    t.run(&["set-option", "-g", "@stux_scope", &view.to_option()])
         .map(|_| ())
+}
+
+/// Set the board's view only if nothing chose one yet (fresh server): the first `stux new`
+/// lands the board on that project.
+pub fn init_scope(t: &Tmux, view: &crate::board::View) -> Result<()> {
+    if t.run(&["show-options", "-gq", "@stux_scope"])?
+        .trim()
+        .is_empty()
+    {
+        set_scope(t, view)?;
+    }
+    Ok(())
 }

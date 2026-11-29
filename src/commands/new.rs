@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{attach, ensure_session, spawn_window};
 use crate::config::Ctx;
-use crate::state::{self, Project, Session};
+use crate::state::{self, Session};
 use crate::{claude, git, paths};
 
 /// `stux new`: create a session for the repo containing the current directory.
@@ -138,7 +138,7 @@ pub fn create_session(
 
     // 1. Reserve project, name, branch and id under the lock (fast git checks only).
     let sess = state::update(&ctx.home, |st| {
-        let project = register_project(st, repo)?;
+        let project = super::project::register(st, repo)?;
         let wt_dir = root.join(&project.name);
         let name = paths::unique_name(&wanted, |n| {
             st.sessions
@@ -186,26 +186,6 @@ pub fn create_session(
     }
 }
 
-/// Register `repo` if unknown; returns its project.
-fn register_project(st: &mut state::State, repo: &Path) -> Result<Project> {
-    if let Some(p) = st.projects.iter().find(|p| p.repo == repo) {
-        return Ok(p.clone());
-    }
-    let base = repo
-        .file_name()
-        .map(|n| paths::slugify(&n.to_string_lossy()))
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "project".into());
-    let name = paths::unique_name(&base, |n| st.project(n).is_some());
-    let p = Project {
-        name,
-        repo: repo.to_path_buf(),
-        base_branch: git::current_branch(repo)?,
-    };
-    st.projects.push(p.clone());
-    Ok(p)
-}
-
 /// Create the worktree and the tmux window; returns the window id.
 fn create(ctx: &Ctx, repo: &Path, s: &Session, resume: bool) -> Result<String> {
     if let Some(parent) = s.worktree.parent() {
@@ -213,7 +193,13 @@ fn create(ctx: &Ctx, repo: &Path, s: &Session, resume: bool) -> Result<String> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     git::worktree_add(repo, &s.branch, &s.worktree, &s.base)?;
-    let launched = ensure_session(ctx).and_then(|t| spawn_window(ctx, &t, s, resume));
+    let view = crate::board::View::Project(s.project.clone());
+    let launched = ensure_session(ctx, &view).and_then(|t| {
+        // An already-running server that never had a view (started by an older stux) also
+        // lands on this project.
+        super::init_scope(&t, &view)?;
+        spawn_window(ctx, &t, s, resume)
+    });
     if launched.is_err() {
         let _ = git::worktree_remove(repo, &s.worktree, true);
         let _ = git::branch_delete_force(repo, &s.branch);

@@ -5,26 +5,34 @@ const ABOUT: &str = "Run Claude Code sessions side by side, each on its own git 
 const LONG_ABOUT: &str = "\
 Run Claude Code sessions side by side, each on its own git worktree, in a private tmux server.
 
-`stux` with no arguments opens the board: every session on this machine, grouped by project, with
-live previews. Run it inside a repo (or one of its worktrees) and the board starts scoped to that
-project; elsewhere it shows all projects. `stux <id>` jumps straight into one session.";
+`stux` with no arguments opens the board, which has two levels: projects (the repos stux knows)
+and each project's sessions, shown as cards with live previews. Run it inside a registered repo
+(or one of its worktrees) to land on that project's sessions; anywhere else you land on the
+projects list. `stux <id>` jumps straight into one session.";
 
 const AFTER_HELP: &str = "\
 Examples:
-  stux                                     open the board (this project, or all projects)
+  stux                                     open the board (this project, or the projects list)
   stux a3f9                                open session a3f9 (by id or name prefix)
   cd myrepo && stux new fix-login --prompt \"fix the login redirect\"
   stux ls --json                           machine-readable list
   stux rm fix-login                        remove a session's worktree (branch is kept)
+  stux project add ~/code/api              register a repo without starting a session
   tmux -L stux kill-server                 stop everything (worktrees and branches stay)
 
-Board keys:
-  h j k l / arrows  move                    gg / G    first / last session
-  w / b             next / previous project Enter / i open (detached sessions are resumed)
-  r                 resume / reopen         n         new session in this project
-  x                 remove (asks first)     / , Esc   filter, clear filter
-  Tab / a           this project <-> all    ?         help
-  q                 detach (everything keeps running)
+Board, projects level:
+  j / k, gg / G     move                    Enter / l  open the project's sessions
+  n                 new session there       A          add a project (Tab completes paths)
+  x                 unregister (no sessions left; the repo is untouched)
+
+Board, sessions level:
+  h j k l / arrows  move                    gg / G     first / last session
+  Esc / - / h       up to projects (h only at the left edge)
+  w / b             next / previous project Enter / i  open (detached sessions are resumed)
+  r                 resume / reopen         n          new session (Tab: prompt <-> resume)
+  x                 remove (asks first)     Tab / a    this project <-> all projects
+
+Both levels: / filter (Esc clears) · ? help · q detach (everything keeps running)
 
 Inside a session, press the leader, then:
   b  back to the board      h / l  previous / next window
@@ -133,6 +141,18 @@ or name (no prefixes, since this deletes things).",
         #[arg(long)]
         force: bool,
     },
+    /// Manage projects: the git repos stux knows about.
+    #[command(
+        subcommand,
+        long_about = "\
+Manage projects: the git repos stux knows about.
+
+`stux new` registers the repo it runs in automatically; `project add` does it explicitly (e.g.
+for a repo you want to start sessions in from the board). Unregistering never touches the repo
+and is refused while the project still has sessions.",
+        after_help = "Examples:\n  stux project add ~/code/api\n  stux project ls --json\n  stux project rm api"
+    )]
+    Project(ProjectCmd),
     /// Internal: the board UI (runs in the board window).
     #[command(name = "_board", hide = true)]
     Board,
@@ -142,5 +162,25 @@ or name (no prefixes, since this deletes things).",
         id: String,
         #[arg(long)]
         resume: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProjectCmd {
+    /// Register the git repo containing <PATH> (its main checkout; it needs a commit).
+    Add {
+        /// A directory inside the repo (`~` is expanded).
+        path: String,
+    },
+    /// List projects with their session counts.
+    Ls {
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unregister a project (refused while it has sessions; the repo is untouched).
+    Rm {
+        /// Project name (see `stux project ls`).
+        name: String,
     },
 }

@@ -8,10 +8,11 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::commands::{self, new, outer_tmux, rm};
+use crate::commands::{self, new, outer_tmux, project, rm};
 use crate::config::Ctx;
 use crate::tmux::{self, Tmux};
-use crate::{live, state};
+use crate::{live, paths, state};
+pub use app::View;
 use app::{Action, App, Card, ConvRow, Mode};
 
 const TICK: Duration = Duration::from_secs(1);
@@ -84,6 +85,7 @@ fn refresh(ctx: &Ctx, t: &Tmux, app: &mut App, panes: &mut Vec<String>) {
                 branch: s.branch.clone(),
                 status,
                 age: now.saturating_sub(s.created_at),
+                idle: w.map(|w| now.saturating_sub(w.activity)),
                 preview: match (status, screen) {
                     (live::Live::Detached, _) | (_, None) => Vec::new(),
                     (_, Some(sc)) => live::preview(sc, view::PREVIEW_LINES),
@@ -99,8 +101,13 @@ fn refresh(ctx: &Ctx, t: &Tmux, app: &mut App, panes: &mut Vec<String>) {
         .map(|w| w.pane_id.clone())
         .collect();
     let projects = st.projects.iter().map(|p| p.name.clone()).collect();
-    let scope = Some(snap.scope).filter(|s| !s.is_empty());
-    app.set_data(cards, projects, scope);
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    app.repos = st
+        .projects
+        .iter()
+        .map(|p| (p.name.clone(), short_path(&p.repo, home.as_deref())))
+        .collect();
+    app.set_data(cards, projects, View::from_option(&snap.scope));
 }
 
 fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
@@ -154,7 +161,42 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
             let s = rm::remove(ctx, &id, force)?;
             app.message = Some(format!("removed {}; branch {} kept", s.name, s.branch));
         }
-        Action::SetScope(p) => commands::set_scope(t, p.as_deref())?,
+        Action::SetScope(v) => commands::set_scope(t, &v)?,
+        Action::Complete(path) => {
+            let (path, hints) = paths::complete_dir(&path, &home_dir());
+            app.mode = Mode::AddProject { path, hints };
+        }
+        Action::AddProject(path) => {
+            let dir = paths::resolve_input(&path, &home_dir());
+            match project::add(ctx, &dir) {
+                Ok((p, added)) => {
+                    if let Some(a) = app.open_project(&p.name) {
+                        perform(ctx, t, app, a)?;
+                    }
+                    app.message = Some(if added {
+                        format!("added project {} ({})", p.name, p.repo.display())
+                    } else {
+                        format!("{} was already registered", p.name)
+                    });
+                }
+                Err(e) => {
+                    // Keep the input so a typo can be fixed.
+                    app.mode = Mode::AddProject {
+                        path,
+                        hints: Vec::new(),
+                    };
+                    return Err(e);
+                }
+            }
+        }
+        Action::RmProject(name) => {
+            let p = project::remove(ctx, &name)?;
+            app.message = Some(format!(
+                "unregistered {} ({} is untouched)",
+                p.name,
+                p.repo.display()
+            ));
+        }
         // Plain `tmux` resolves the client running this pane via $TMUX.
         Action::Detach => {
             Tmux::inner().run(&["detach-client"])?;
@@ -196,4 +238,18 @@ fn conversations(ctx: &Ctx, project: &str) -> Result<Vec<ConvRow>> {
             })
             .collect(),
     )
+}
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/".into())
+}
+
+/// `/Users/x/code/api` → `~/code/api`.
+fn short_path(p: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => p.display().to_string(),
+    }
 }

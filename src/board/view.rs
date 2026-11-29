@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
-use super::app::{App, ConvRow, Mode};
+use super::app::{App, ConvRow, Mode, ProjectRow};
 use crate::live::Live;
 
 pub const CARD_W: u16 = 34;
@@ -56,20 +56,25 @@ pub fn render(f: &mut Frame, app: &App, leader: &str) {
     f.render_widget(Paragraph::new(header_line(app)), header);
     f.render_widget(Paragraph::new(footer_line(app, leader)), footer);
 
-    if app.projects.is_empty() {
-        let hint = vec![
-            Line::from(""),
-            Line::from(Span::styled(
-                "No sessions yet.",
-                Style::new().add_modifier(Modifier::BOLD),
-            )),
-            Line::from(""),
-            Line::from("Create one from a git repo:  cd myrepo && stux new fix-login"),
-            Line::from("then come back here with the leader key and b."),
-        ];
-        f.render_widget(Paragraph::new(hint).centered(), body);
+    if app.projects_view || app.projects.is_empty() {
+        render_projects(f, app, body);
     } else {
         render_sections(f, app, body);
+    }
+    if let Mode::AddProject { hints, .. } = &app.mode
+        && !hints.is_empty()
+        && body.height > 0
+    {
+        let r = Rect {
+            y: body.bottom() - 1,
+            height: 1,
+            ..body
+        };
+        f.render_widget(Clear, r);
+        f.render_widget(
+            Paragraph::new(format!("  {}", hints.join("  "))).style(Style::new().fg(Color::Cyan)),
+            r,
+        );
     }
     if app.mode == Mode::Help {
         render_help(f, area, leader);
@@ -169,6 +174,28 @@ fn render_resume(
 }
 
 fn header_line(app: &App) -> Line<'static> {
+    let stux = Span::styled(" stux ", Style::new().add_modifier(Modifier::REVERSED));
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let dim = Style::new().fg(Color::DarkGray);
+    let filter = (!app.filter.is_empty()).then(|| {
+        Span::styled(
+            format!("  filter: /{}", app.filter),
+            Style::new().fg(Color::Yellow),
+        )
+    });
+    if app.projects_view {
+        let mut spans = vec![
+            stux,
+            Span::styled(" › projects ", bold),
+            Span::raw(format!(
+                "· {} projects · {} sessions",
+                app.projects.len(),
+                app.cards.len()
+            )),
+        ];
+        spans.extend(filter);
+        return Line::from(spans);
+    }
     let total = app.cards.len();
     let shown = app
         .cards
@@ -180,31 +207,120 @@ fn header_line(app: &App) -> Line<'static> {
     } else {
         format!("{shown} of {total} sessions")
     };
-    let scope = match &app.scope {
-        Some(p) => format!("project: {p}"),
-        None => format!("all projects ({})", app.projects.len()),
+    let crumb = match &app.scope {
+        Some(p) => format!(" › {p} "),
+        None => format!(" › all projects ({}) ", app.projects.len()),
     };
     let toggle = if app.scope.is_some() {
-        "Tab: all projects"
+        "Tab: all projects · Esc: projects"
     } else {
-        "Tab: this project"
+        "Tab: this project · Esc: projects"
     };
     let mut spans = vec![
-        Span::styled(" stux ", Style::new().add_modifier(Modifier::REVERSED)),
-        Span::styled(
-            format!(" {scope} "),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
+        stux,
+        Span::styled(crumb, bold),
         Span::raw(format!("· {count} · ")),
-        Span::styled(toggle, Style::new().fg(Color::DarkGray)),
+        Span::styled(toggle, dim),
     ];
-    if !app.filter.is_empty() {
-        spans.push(Span::styled(
-            format!("  filter: /{}", app.filter),
-            Style::new().fg(Color::Yellow),
-        ));
-    }
+    spans.extend(filter);
     Line::from(spans)
+}
+
+/// Shorten `s` to `w` chars, keeping the end (`…/code/api`): paths read best from the right.
+fn tail(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    if n <= w {
+        return s.to_string();
+    }
+    if w == 0 {
+        return String::new();
+    }
+    std::iter::once('…')
+        .chain(s.chars().skip(n - (w - 1)))
+        .collect()
+}
+
+fn counts_text(r: &ProjectRow) -> String {
+    let parts: Vec<String> = ["running", "trust?", "exited", "detached"]
+        .iter()
+        .zip(r.counts)
+        .filter(|(_, n)| *n > 0)
+        .map(|(label, n)| format!("{n} {label}"))
+        .collect();
+    if parts.is_empty() {
+        "no sessions".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// The projects level: one row per project.
+fn render_projects(f: &mut Frame, app: &App, body: Rect) {
+    let rows = app.project_rows();
+    if app.projects.is_empty() {
+        let hint = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "No projects yet.",
+                Style::new().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from("Press A to add a repo, or run `stux new` inside one."),
+        ];
+        f.render_widget(Paragraph::new(hint).centered(), body);
+        return;
+    }
+    if rows.is_empty() {
+        f.render_widget(
+            Paragraph::new(format!("  no projects match /{}", app.filter))
+                .style(Style::new().fg(Color::DarkGray)),
+            body,
+        );
+        return;
+    }
+    let width = body.width as usize;
+    let name_w = rows
+        .iter()
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(24);
+    let sel = app.proj_cursor();
+    let height = body.height as usize;
+    let first = (sel + 1).saturating_sub(height);
+    let lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(i, r)| {
+            let left = format!(" {:<name_w$}  ", tail(&r.name, name_w));
+            let right = format!(
+                "  {}{} ",
+                counts_text(r),
+                r.last
+                    .map_or(String::new(), |l| format!(" · active {} ago", age(l)))
+            );
+            let room = width.saturating_sub(left.chars().count() + right.chars().count());
+            let repo = format!("{:<room$}", tail(&r.repo, room));
+            let base = if i == sel {
+                Style::new().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::new()
+            };
+            let running = if r.counts[0] > 0 {
+                Color::Green
+            } else {
+                Color::DarkGray
+            };
+            Line::from(vec![
+                Span::styled(left, base.add_modifier(Modifier::BOLD)),
+                Span::styled(repo, base.fg(Color::DarkGray)),
+                Span::styled(right, base.fg(running)),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), body);
 }
 
 fn footer_line(app: &App, leader: &str) -> Line<'static> {
@@ -253,9 +369,27 @@ fn footer_line(app: &App, leader: &str) -> Line<'static> {
             ),
             Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
         )),
+        Mode::AddProject { path, .. } => Line::from(vec![
+            Span::styled(" add project — path: ", ask),
+            Span::raw(format!("{path}▏")),
+            Span::styled(
+                "  (a git repo · Tab complete · Enter add · Esc cancel)",
+                dim,
+            ),
+        ]),
+        Mode::ConfirmUnregister { name } => Line::from(Span::styled(
+            format!(" unregister project {name}? the repo itself is untouched [y/N]"),
+            ask,
+        )),
+        Mode::Normal | Mode::Help if app.projects_view => Line::from(Span::styled(
+            format!(
+                " ⏎ open  n new  A add  x unregister  / filter  ? keys  q detach │ {leader} b: back here"
+            ),
+            dim,
+        )),
         Mode::Normal | Mode::Help => Line::from(Span::styled(
             format!(
-                " ⏎ open  n new  x rm  / filter  Tab scope  ? keys  q detach │ {leader} b: back here"
+                " ⏎ open  n new  x rm  / filter  Esc up  ? keys  q detach │ {leader} b: back here"
             ),
             dim,
         )),
@@ -430,30 +564,27 @@ fn render_card(f: &mut Frame, app: &App, i: usize, selected: bool, r: Rect) {
 
 fn render_help(f: &mut Frame, area: Rect, leader: &str) {
     let text = [
-        "Board".to_string(),
-        "  h j k l / arrows   move".into(),
-        "  gg / G             first / last".into(),
-        "  w / b              next / previous project".into(),
+        "Projects".to_string(),
+        "  j / k, gg / G      move".into(),
+        "  Enter / l          open the project's sessions".into(),
+        "  n                  new session in that project".into(),
+        "  A                  add a project (Tab completes paths)".into(),
+        "  x                  unregister (only without sessions)".into(),
+        "Sessions".into(),
+        "  h j k l / arrows   move (h at the left edge: up)".into(),
+        "  Esc / -            up to projects".into(),
+        "  w / b, gg / G      next / previous project, first / last".into(),
         "  Enter / i          open session (detached: resume)".into(),
-        "  r                  resume / reopen".into(),
-        "  n                  new session in this project".into(),
-        "                       then Tab: prompt ⇄ resume a recorded".into(),
-        "                       conversation (j/k, Enter, f = fork)".into(),
-        "  x                  remove session (asks first)".into(),
-        "  /  Esc             filter / clear filter".into(),
+        "  r resume · x remove · n new (Tab: prompt ⇄ resume)".into(),
         "  Tab / a            this project <-> all projects".into(),
-        "  q                  detach (sessions keep running)".into(),
+        "Everywhere:  / filter · ? help · q detach".into(),
         String::new(),
         format!("Inside a session press {leader}, then:"),
-        "  b                  back to this board".into(),
-        "  h / l              previous / next window".into(),
-        "  [                  scroll (vi keys)".into(),
-        "  d                  detach".into(),
-        "  ?                  help".into(),
+        "  b board · h / l windows · [ scroll · d detach".into(),
         String::new(),
         "any key closes this help".into(),
     ];
-    let w = 56.min(area.width);
+    let w = 60.min(area.width);
     let h = (text.len() as u16 + 2).min(area.height);
     let r = Rect {
         x: area.x + (area.width - w) / 2,
@@ -471,7 +602,7 @@ fn render_help(f: &mut Frame, area: Rect, leader: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::app::{App, Card};
+    use super::super::app::{App, Card, View};
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -488,6 +619,7 @@ mod tests {
                 Live::Running
             },
             age: 3700,
+            idle: Some(90),
             preview: vec![format!("preview of {name}")],
         }
     }
@@ -520,11 +652,11 @@ mod tests {
                 card("web", "w1"),
             ],
             vec!["api".into(), "web".into()],
-            None,
+            View::All,
         );
         // 80 columns → 2 cards per row.
         let s = draw(&mut app, 80, 40);
-        assert!(s[0].contains("all projects (2)"), "{}", s[0]);
+        assert!(s[0].contains("› all projects (2)"), "{}", s[0]);
         assert!(s[0].contains("4 sessions"));
         let (a1, a2, a3, w1) = (
             row_of(&s, " a1 "),
@@ -549,9 +681,9 @@ mod tests {
     #[test]
     fn scoped_header_and_empty_project() {
         let mut app = App::default();
-        app.set_data(vec![], vec!["api".into()], Some("api".into()));
+        app.set_data(vec![], vec!["api".into()], View::Project("api".into()));
         let s = draw(&mut app, 80, 12);
-        assert!(s[0].contains("project: api"));
+        assert!(s[0].contains("stux  › api"), "breadcrumb: {}", s[0]);
         assert!(s[0].contains("0 sessions"));
         assert!(s[0].contains("Tab: all projects"));
         assert!(
@@ -566,7 +698,7 @@ mod tests {
         app.set_data(
             vec![card("api", "a1"), card("api", "a2"), card("web", "w1")],
             vec!["api".into(), "web".into()],
-            Some("api".into()),
+            View::Project("api".into()),
         );
         let s = draw(&mut app, 80, 20);
         assert!(s[0].contains("2 of 3 sessions"), "{}", s[0]);
@@ -576,15 +708,19 @@ mod tests {
     fn empty_state_hint() {
         let mut app = App::default();
         let s = draw(&mut app, 80, 12);
-        assert!(s.iter().any(|l| l.contains("No sessions yet.")));
-        assert!(s.iter().any(|l| l.contains("stux new")));
+        assert!(s[0].contains("› projects"), "{}", s[0]);
+        assert!(s.iter().any(|l| l.contains("No projects yet.")));
+        assert!(
+            s.iter()
+                .any(|l| l.contains("Press A to add a repo, or run `stux new`"))
+        );
     }
 
     #[test]
     fn scrolls_to_keep_selection_visible() {
         let mut app = App::default();
         let cards = (0..8).map(|i| card("api", &format!("c{i}"))).collect();
-        app.set_data(cards, vec!["api".into()], None);
+        app.set_data(cards, vec!["api".into()], View::All);
         app.cols = 1;
         // Move to the last card with G, then render in a short terminal.
         app.on_key(ratatui::crossterm::event::KeyEvent::from(
@@ -606,7 +742,7 @@ mod tests {
     #[test]
     fn resume_list_renders_rows_fork_and_empty() {
         let mut app = App::default();
-        app.set_data(vec![card("api", "a1")], vec!["api".into()], None);
+        app.set_data(vec![card("api", "a1")], vec!["api".into()], View::All);
         let row = |i: u64, t: &str| ConvRow {
             uuid: format!("{i}abcdef0-0000-4000-8000-000000000000"),
             age: 7200 * i,
@@ -640,5 +776,54 @@ mod tests {
         let s = draw(&mut app, 80, 20);
         row_of(&s, "no conversations recorded for api");
         assert!(!s.iter().any(|l| l.contains("[fork]")));
+    }
+
+    #[test]
+    fn projects_view_rows_and_add_hints() {
+        let mut app = App::default();
+        let mut exited = card("api", "a2");
+        exited.status = Live::Exited;
+        app.set_data(
+            vec![card("api", "a1"), exited, card("web", "w1")],
+            vec!["api".into(), "web".into(), "docs".into()],
+            View::Projects,
+        );
+        app.repos.insert("api".into(), "~/code/api".into());
+        let s = draw(&mut app, 100, 12);
+        assert!(
+            s[0].contains("› projects · 3 projects · 3 sessions"),
+            "{}",
+            s[0]
+        );
+        let api = row_of(&s, " api ");
+        assert!(s[api].contains("~/code/api"));
+        assert!(
+            s[api].contains("1 running · 1 exited · active 1m ago"),
+            "{}",
+            s[api]
+        );
+        assert!(s[row_of(&s, " docs ")].contains("no sessions"));
+        assert!(s.last().unwrap().contains("A add"));
+
+        app.mode = Mode::AddProject {
+            path: "~/code/a".into(),
+            hints: vec!["alpha".into(), "alps".into()],
+        };
+        let s = draw(&mut app, 100, 12);
+        assert!(s.last().unwrap().contains("add project — path: ~/code/a"));
+        assert!(s[s.len() - 2].contains("alpha  alps"), "{}", s[s.len() - 2]);
+
+        // Filter with no match.
+        app.mode = Mode::Normal;
+        app.filter = "zzz".into();
+        let s = draw(&mut app, 100, 12);
+        row_of(&s, "no projects match /zzz");
+    }
+
+    #[test]
+    fn tail_keeps_the_end() {
+        assert_eq!(tail("~/code/api", 20), "~/code/api");
+        assert_eq!(tail("/very/long/path/to/api", 8), "…/to/api");
+        assert_eq!(tail("abc", 0), "");
     }
 }
