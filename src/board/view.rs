@@ -568,7 +568,7 @@ fn render_help(f: &mut Frame, area: Rect, leader: &str) {
         "  j / k, gg / G      move".into(),
         "  Enter / l          open the project's sessions".into(),
         "  n                  new session in that project".into(),
-        "  A                  add a project (Tab completes paths)".into(),
+        "  A                  add a project; new dirs get git init (Tab completes)".into(),
         "  x                  unregister (only without sessions)".into(),
         "Sessions".into(),
         "  h j k l / arrows   move (h at the left edge: up)".into(),

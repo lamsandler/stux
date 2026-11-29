@@ -13,7 +13,10 @@ pub fn run(ctx: &Ctx, cmd: ProjectCmd) -> Result<()> {
         ProjectCmd::Add { path } => {
             let cwd = std::env::current_dir()?;
             let p = cwd.join(paths::expand_tilde(&path));
-            let (p, added) = add(ctx, &p)?;
+            let (p, added, setup) = add(ctx, &p)?;
+            for line in &setup {
+                println!("{line}");
+            }
             let verb = if added {
                 "added"
             } else {
@@ -54,21 +57,35 @@ pub fn register(st: &mut state::State, repo: &Path) -> Result<Project> {
     Ok(p)
 }
 
-/// Register the repo containing `dir` (its main checkout). Returns the project and whether it
-/// was newly added.
-pub fn add(ctx: &Ctx, dir: &Path) -> Result<(Project, bool)> {
-    if !dir.is_dir() {
+/// Register the repo containing `dir` (its main checkout), setting it up first if needed:
+/// a missing directory is created, a non-repo gets `git init`, and a repo without commits gets
+/// an empty initial commit. Returns the project, whether it was newly added, and what was set up.
+pub fn add(ctx: &Ctx, dir: &Path) -> Result<(Project, bool, Vec<String>)> {
+    let mut setup = Vec::new();
+    if dir.exists() && !dir.is_dir() {
         bail!("{} is not a directory", dir.display());
+    }
+    if !dir.exists() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        setup.push(format!("created {}", dir.display()));
+    }
+    if !git::is_repo(dir) {
+        git::init(dir)?;
+        setup.push(format!("initialized a git repository in {}", dir.display()));
     }
     let repo = git::main_checkout(dir)
         .with_context(|| format!("{} is not inside a git repository", dir.display()))?
         .canonicalize()
         .context("resolving the repository path")?;
-    git::ensure_has_commits(&repo)?;
-    state::update(&ctx.home, |st| {
+    if !git::has_commits(&repo) {
+        git::initial_commit(&repo)?;
+        setup.push("made an empty initial commit".into());
+    }
+    let (p, added) = state::update(&ctx.home, |st| {
         let existed = st.projects.iter().any(|p| p.repo == repo);
         Ok((register(st, &repo)?, !existed))
-    })
+    })?;
+    Ok((p, added, setup))
 }
 
 /// Unregister a project. Refused while it still has sessions; never touches the repo.

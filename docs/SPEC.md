@@ -204,7 +204,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `j` / `k`, `gg` / `G` | move |
 | `Enter` / `l` | open the project's sessions |
 | `n` | new session in that project (the `n` flow below) |
-| `A` | add a project (path input, `Tab` completes) |
+| `A` | add a project (path input, `Tab` completes); sets up dir/git/initial commit as needed |
 | `x` | unregister (`y/N`; refused while it has sessions) |
 | `/` , `Esc` | filter by name or path, clear it |
 | `Tab` / `a` | all projects' sessions |
@@ -298,7 +298,7 @@ stux resume <id>                # `_run <id> --resume`: resumes if started, else
 stux rm <id> [--force] [--delete-branch]
                                 # kill window + `git worktree remove` (+ `git branch -d`)
 stux kill <id>                  # kill window only (M2)
-stux project add <path>         # register the repo containing <path> (main checkout; needs a commit)
+stux project add <path>         # register the repo containing <path> (main checkout); creates the dir, `git init` and an empty initial commit as needed
 stux project ls [--json]        # projects with session counts
 stux project rm <name>          # unregister; refused while it has sessions; repo untouched
 stux doctor                     # versions, leader conflict, sandbox warning, claude_args that disable hooks

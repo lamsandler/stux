@@ -65,15 +65,6 @@ fn board_a_adds_a_repo_with_tab_completion_and_lands_in_it() {
     send(&e, &["Tab"]); // ambiguous: lists the candidates
     board_shows(&e, &["empty  other"]);
 
-    // A repo without commits is refused with a clear error, and the input is kept.
-    type_text(&e, "em");
-    send(&e, &["Tab", "Enter"]);
-    board_shows(&e, &["has no commits yet"]);
-    assert!(e.stux_ok(&["project", "ls", "--json"]).trim() == "[]");
-
-    for _ in 0..6 {
-        send(&e, &["BSpace"]);
-    }
     type_text(&e, "oth");
     send(&e, &["Tab", "Enter"]);
     board_shows(&e, &["stux  › other", "no sessions — press n"]);
@@ -99,9 +90,12 @@ fn project_cli_add_ls_rm_rules() {
     assert!(out.starts_with("added other"), "{out}");
     let out = e.stux_ok(&["project", "add", other.to_str().unwrap()]);
     assert!(out.contains("already registered"), "{out}");
-    let o = e.stux(&["project", "add", e.home.to_str().unwrap()]);
+    // A file is never turned into a project.
+    let file = e.home.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let o = e.stux(&["project", "add", file.to_str().unwrap()]);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("not inside a git repository"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is not a directory"));
 
     // Refused while the project has sessions; the repo is never touched.
     e.stux_ok(&["new", "alpha", "--no-attach"]);
@@ -118,4 +112,52 @@ fn project_cli_add_ls_rm_rules() {
     assert!(e.repo.join(".git").exists() && other.join(".git").exists());
     assert_eq!(e.stux_ok(&["project", "ls", "--json"]).trim(), "[]");
     assert!(!e.stux(&["project", "rm", "nope"]).status.success());
+}
+
+#[test]
+fn project_add_sets_up_missing_dir_plain_dir_and_empty_repo() {
+    let e = Env::new("exec sleep 60");
+    let git_log = |d: &Path| {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["log", "--oneline"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().count()
+    };
+
+    // Missing directory: created, initialized, initial commit.
+    let fresh = e.home.join("code/fresh");
+    let out = e.stux_ok(&["project", "add", fresh.to_str().unwrap()]);
+    assert!(
+        out.contains("created") && out.contains("initialized"),
+        "{out}"
+    );
+    assert!(out.contains("made an empty initial commit"), "{out}");
+    assert_eq!(git_log(&fresh), 1);
+
+    // Plain directory with files: initialized, files left uncommitted.
+    let plain = e.home.join("code/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("notes.txt"), "hi").unwrap();
+    let out = e.stux_ok(&["project", "add", plain.to_str().unwrap()]);
+    assert!(out.contains("initialized"), "{out}");
+    assert_eq!(git_log(&plain), 1);
+    assert!(plain.join("notes.txt").exists());
+
+    // Repo without commits: only the initial commit.
+    let empty = e.home.join("code/empty");
+    git_repo(&empty, false);
+    let out = e.stux_ok(&["project", "add", empty.to_str().unwrap()]);
+    assert!(!out.contains("initialized"), "{out}");
+    assert!(out.contains("made an empty initial commit"), "{out}");
+
+    // A session can be created right away.
+    let out = e.stux_in(&fresh, &["new", "first", "--no-attach"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

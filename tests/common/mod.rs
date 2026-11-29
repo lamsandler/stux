@@ -73,6 +73,11 @@ impl Env {
             .env("STUX_TMUX_SOCKET", &self.socket)
             // Hermetic transcript lookup (`_run` checks it before resuming).
             .env("CLAUDE_CONFIG_DIR", self.home.join("claude-config"))
+            // Hermetic git identity (`project add` may make an initial commit).
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .output()

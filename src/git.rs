@@ -56,6 +56,30 @@ pub fn branch_exists(repo: &Path, branch: &str) -> bool {
     .is_ok()
 }
 
+/// Whether `dir` is inside a git work tree.
+pub fn is_repo(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|o| o == "true")
+}
+
+pub fn init(dir: &Path) -> Result<()> {
+    git(dir, &["init", "--quiet"]).map(|_| ())
+}
+
+pub fn has_commits(repo: &Path) -> bool {
+    git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok()
+}
+
+/// An empty root commit, so worktrees have something to branch from. Uses the user's git
+/// identity; files already in the directory are left uncommitted.
+pub fn initial_commit(repo: &Path) -> Result<()> {
+    git(
+        repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "Initial commit"],
+    )
+    .map(|_| ())
+    .context("creating an initial commit (is git user.name/user.email set?)")
+}
+
 /// stux branches from a commit, so an empty repo can't host sessions yet.
 pub fn ensure_has_commits(repo: &Path) -> Result<()> {
     if git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {

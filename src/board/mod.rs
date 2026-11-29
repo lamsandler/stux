@@ -169,15 +169,19 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
         Action::AddProject(path) => {
             let dir = paths::resolve_input(&path, &home_dir());
             match project::add(ctx, &dir) {
-                Ok((p, added)) => {
+                Ok((p, added, setup)) => {
                     if let Some(a) = app.open_project(&p.name) {
                         perform(ctx, t, app, a)?;
                     }
-                    app.message = Some(if added {
+                    let mut msg = if added {
                         format!("added project {} ({})", p.name, p.repo.display())
                     } else {
                         format!("{} was already registered", p.name)
-                    });
+                    };
+                    if !setup.is_empty() {
+                        msg = format!("{msg}; {}", setup.join(", "));
+                    }
+                    app.message = Some(msg);
                 }
                 Err(e) => {
                     // Keep the input so a typo can be fixed.

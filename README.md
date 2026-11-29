@@ -70,7 +70,7 @@ Plain `stux` opens the **board**, your home screen. It has two levels, and the h
 | `j` / `k`, `gg` / `G` | move |
 | `Enter` / `l` | open the project's sessions |
 | `n` | new session in that project (same flow as below) |
-| `A` | add a project: type a path (`~` works, `Tab` completes directories); it must be a git repo with at least one commit. You land in its sessions view |
+| `A` | add a project: type a path (`~` works, `Tab` completes directories); a missing directory is created, a non-repo gets `git init`, and a repo without commits gets an empty initial commit. You land in its sessions view |
 | `x` | unregister the project (`y/N`; refused while it has sessions; the repo itself is never touched) |
 | `/` , `Esc` | filter by name or path, clear the filter |
 | `Tab` / `a` | all projects' sessions on one screen |

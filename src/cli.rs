@@ -17,7 +17,7 @@ Examples:
   cd myrepo && stux new fix-login --prompt \"fix the login redirect\"
   stux ls --json                           machine-readable list
   stux rm fix-login                        remove a session's worktree (branch is kept)
-  stux project add ~/code/api              register a repo without starting a session
+  stux project add ~/code/api              register a repo (or start one: creates dir + git init)
   tmux -L stux kill-server                 stop everything (worktrees and branches stay)
 
 Board, projects level:
@@ -148,9 +148,11 @@ or name (no prefixes, since this deletes things).",
 Manage projects: the git repos stux knows about.
 
 `stux new` registers the repo it runs in automatically; `project add` does it explicitly (e.g.
-for a repo you want to start sessions in from the board). Unregistering never touches the repo
-and is refused while the project still has sessions.",
-        after_help = "Examples:\n  stux project add ~/code/api\n  stux project ls --json\n  stux project rm api"
+for a repo you want to start sessions in from the board). `project add` also starts new
+projects: a missing directory is created, a plain directory gets `git init`, and a repo without
+commits gets an empty initial commit. Unregistering never touches the repo and is refused while
+the project still has sessions.",
+        after_help = "Examples:\n  stux project add ~/code/api\n  stux project add ~/code/new-idea      # creates it, git init, initial commit\n  stux project ls --json\n  stux project rm api"
     )]
     Project(ProjectCmd),
     /// Internal: the board UI (runs in the board window).
@@ -167,9 +169,9 @@ and is refused while the project still has sessions.",
 
 #[derive(Subcommand, Debug)]
 pub enum ProjectCmd {
-    /// Register the git repo containing <PATH> (its main checkout; it needs a commit).
+    /// Register the repo containing <PATH>; creates the directory, `git init` and an initial commit if needed.
     Add {
-        /// A directory inside the repo (`~` is expanded).
+        /// A directory: inside an existing repo, a plain directory, or a new path (`~` is expanded).
         path: String,
     },
     /// List projects with their session counts.
