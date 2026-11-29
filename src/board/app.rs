@@ -16,6 +16,15 @@ pub struct Card {
     pub preview: Vec<String>,
 }
 
+/// A recorded Claude conversation offered by the resume step of `n`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConvRow {
+    pub uuid: String,
+    /// Seconds since the transcript was last written.
+    pub age: u64,
+    pub title: String,
+}
+
 /// One project section: its name and indexes into `App::cards`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
@@ -35,6 +44,14 @@ pub enum Mode {
         project: String,
         name: String,
         prompt: String,
+    },
+    /// Second step of `n`, resume flavour: pick a recorded conversation.
+    NewResume {
+        project: String,
+        name: String,
+        list: Vec<ConvRow>,
+        sel: usize,
+        fork: bool,
     },
     ConfirmRm {
         id: String,
@@ -56,6 +73,18 @@ pub enum Action {
         project: String,
         name: String,
         prompt: String,
+    },
+    /// Load the project's conversations, then switch to `Mode::NewResume`.
+    LoadConversations {
+        project: String,
+        name: String,
+    },
+    /// Create a session that continues (or forks) conversation `uuid`.
+    Adopt {
+        project: String,
+        name: String,
+        uuid: String,
+        fork: bool,
     },
     Rm {
         id: String,
@@ -282,6 +311,14 @@ impl App {
                         prompt,
                     })
                 }
+                KeyCode::Tab => {
+                    self.mode = Mode::NewPrompt {
+                        project: project.clone(),
+                        name: name.clone(),
+                        prompt,
+                    };
+                    Some(Action::LoadConversations { project, name })
+                }
                 KeyCode::Backspace => {
                     prompt.pop();
                     self.mode = Mode::NewPrompt {
@@ -302,6 +339,52 @@ impl App {
                 }
                 _ => None,
             },
+            Mode::NewResume {
+                project,
+                name,
+                list,
+                mut sel,
+                mut fork,
+            } => {
+                let back = Mode::NewPrompt {
+                    project: project.clone(),
+                    name: name.clone(),
+                    prompt: String::new(),
+                };
+                match k.code {
+                    KeyCode::Esc | KeyCode::Tab => {
+                        self.mode = back;
+                        return None;
+                    }
+                    KeyCode::Enter => {
+                        let row = list.get(sel)?;
+                        let uuid = row.uuid.clone();
+                        self.mode = Mode::Normal;
+                        return Some(Action::Adopt {
+                            project,
+                            name,
+                            uuid,
+                            fork,
+                        });
+                    }
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        sel = (sel + 1).min(list.len().saturating_sub(1))
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => sel = sel.saturating_sub(1),
+                    KeyCode::Char('g') => sel = 0,
+                    KeyCode::Char('G') => sel = list.len().saturating_sub(1),
+                    KeyCode::Char('f') => fork = !fork,
+                    _ => {}
+                }
+                self.mode = Mode::NewResume {
+                    project,
+                    name,
+                    list,
+                    sel,
+                    fork,
+                };
+                None
+            }
             Mode::ConfirmRm { id, .. } => {
                 self.mode = Mode::Normal;
                 matches!(k.code, KeyCode::Char('y' | 'Y'))
@@ -577,5 +660,80 @@ mod tests {
         let projects = a.projects.clone();
         a.set_data(cards, projects, None);
         assert_eq!(sel(&a), "x");
+    }
+
+    fn rows(n: usize) -> Vec<ConvRow> {
+        (0..n)
+            .map(|i| ConvRow {
+                uuid: format!("{i}0000000-0000-4000-8000-000000000000"),
+                age: 60 * i as u64,
+                title: format!("conversation {i}"),
+            })
+            .collect()
+    }
+
+    fn resume_mode(list: Vec<ConvRow>) -> Mode {
+        Mode::NewResume {
+            project: "p1".into(),
+            name: "foo".into(),
+            list,
+            sel: 0,
+            fork: false,
+        }
+    }
+
+    #[test]
+    fn n_tab_switches_prompt_and_resume() {
+        let mut a = app();
+        assert_eq!(
+            key(&mut a, "nfoo\n\t"),
+            Some(Action::LoadConversations {
+                project: "p1".into(),
+                name: "foo".into()
+            })
+        );
+        // The loop loads the list and switches mode.
+        a.mode = resume_mode(rows(3));
+        key(&mut a, "jjj"); // clamps at the last row
+        key(&mut a, "kf");
+        assert!(
+            matches!(
+                a.mode,
+                Mode::NewResume {
+                    sel: 1,
+                    fork: true,
+                    ..
+                }
+            ),
+            "{:?}",
+            a.mode
+        );
+        assert_eq!(
+            key(&mut a, "\n"),
+            Some(Action::Adopt {
+                project: "p1".into(),
+                name: "foo".into(),
+                uuid: "10000000-0000-4000-8000-000000000000".into(),
+                fork: true
+            })
+        );
+        assert_eq!(a.mode, Mode::Normal);
+
+        // Tab / Esc go back to the prompt step; Enter on an empty list does nothing.
+        a.mode = resume_mode(vec![]);
+        assert_eq!(key(&mut a, "\n"), None);
+        key(&mut a, "\t");
+        assert!(matches!(a.mode, Mode::NewPrompt { .. }));
+        assert_eq!(
+            key(&mut a, "hi\n"),
+            Some(Action::New {
+                project: "p1".into(),
+                name: "foo".into(),
+                prompt: "hi".into()
+            })
+        );
+        a.mode = resume_mode(rows(1));
+        key(&mut a, "\x1b");
+        assert!(matches!(a.mode, Mode::NewPrompt { .. }));
     }
 }

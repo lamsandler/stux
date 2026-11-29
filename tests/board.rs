@@ -4,61 +4,6 @@ mod common;
 
 use common::*;
 
-/// (window_id, pane_id) of the board window, if any.
-fn board(e: &Env) -> Option<(String, String)> {
-    e.tmux(&[
-        "list-windows",
-        "-t",
-        "=stux",
-        "-F",
-        "#{@stux_board} #{window_id} #{pane_id}",
-    ])
-    .lines()
-    .find_map(|l| match l.split(' ').collect::<Vec<_>>().as_slice() {
-        ["1", w, p] => Some((w.to_string(), p.to_string())),
-        _ => None,
-    })
-}
-
-/// Wait until the board's screen contains all of `needles`; returns the screen.
-fn board_shows(e: &Env, needles: &[&str]) -> String {
-    let (_, pane) = wait_until(|| board(e));
-    let start = std::time::Instant::now();
-    loop {
-        let last = e.tmux(&["capture-pane", "-p", "-t", &pane]);
-        if needles.iter().all(|n| last.contains(n)) {
-            return last;
-        }
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(10),
-            "board never showed {needles:?}:\n{last}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
-/// Send tmux key names (`Enter`, `Escape`, `x`, ...) to the board, one at a time.
-fn send(e: &Env, keys: &[&str]) {
-    let (_, pane) = board(e).expect("board");
-    for k in keys {
-        e.tmux(&["send-keys", "-t", &pane, k]);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-/// Type literal text into the board.
-fn type_text(e: &Env, text: &str) {
-    let (_, pane) = board(e).expect("board");
-    e.tmux(&["send-keys", "-t", &pane, "-l", text]);
-    std::thread::sleep(std::time::Duration::from_millis(50));
-}
-
-fn has_window_for(e: &Env, id: &str) -> bool {
-    e.tmux(&["list-windows", "-a", "-F", "#{@stux_id}"])
-        .lines()
-        .any(|l| l == id)
-}
-
 #[test]
 fn plain_stux_starts_server_with_board_first() {
     let e = Env::new("exec sleep 60");

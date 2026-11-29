@@ -121,3 +121,35 @@ fn resume_errors_leave_nothing_behind() {
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("no Claude conversations recorded"));
 }
+
+#[test]
+fn board_n_tab_enter_resumes_a_recorded_conversation() {
+    let e = Env::new("exec sleep 60");
+    e.stux_ok(&["new", "alpha", "--no-attach"]);
+    let f = transcript(&e, &e.repo, NEW);
+    std::fs::write(
+        &f,
+        "{\"type\":\"user\",\"cwd\":\"/x\",\"message\":{\"role\":\"user\",\"content\":\"Refactor the parser\"}}\n",
+    )
+    .unwrap();
+    board_shows(&e, &[" alpha "]);
+    send(&e, &["n"]);
+    type_text(&e, "moved");
+    send(&e, &["Enter", "Tab"]);
+    board_shows(
+        &e,
+        &[
+            "resume a conversation in repo → moved",
+            "bbbb2222",
+            "Refactor the parser",
+        ],
+    );
+    send(&e, &["Enter"]);
+    let s = wait_until(|| e.ls().into_iter().find(|s| s["name"] == "moved"));
+    let id = s["id"].as_str().unwrap();
+    assert_eq!(e.argv(id), ["--resume", NEW]);
+    let cwd = std::fs::read_to_string(e.home.join(format!("cwd-{id}"))).unwrap();
+    assert_eq!(cwd.trim(), s["worktree"].as_str().unwrap());
+    // Not forking: the don't-run-twice note is shown on the board.
+    board_shows(&e, &["must not be running"]);
+}

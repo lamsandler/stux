@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
-use super::app::{App, Mode};
+use super::app::{App, ConvRow, Mode};
 use crate::live::Live;
 
 pub const CARD_W: u16 = 34;
@@ -74,6 +74,98 @@ pub fn render(f: &mut Frame, app: &App, leader: &str) {
     if app.mode == Mode::Help {
         render_help(f, area, leader);
     }
+    if let Mode::NewResume {
+        project,
+        name,
+        list,
+        sel,
+        fork,
+    } = &app.mode
+    {
+        render_resume(f, body, project, name, list, *sel, *fork);
+    }
+}
+
+/// The resume step of `n`: recent conversations of the project, most recent first.
+fn render_resume(
+    f: &mut Frame,
+    body: Rect,
+    project: &str,
+    name: &str,
+    list: &[ConvRow],
+    sel: usize,
+    fork: bool,
+) {
+    let w = body.width.saturating_sub(4).clamp(20, 100);
+    let h = (list.len().max(1) as u16 + 2).min(body.height);
+    let r = Rect {
+        x: body.x + (body.width.saturating_sub(w)) / 2,
+        y: body.y,
+        width: w,
+        height: h,
+    };
+    let name = if name.is_empty() { "<generated>" } else { name };
+    let title = Line::from(vec![
+        Span::styled(
+            format!(" resume a conversation in {project} → {name} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            if fork { "[fork] " } else { "" },
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    let block = Block::bordered()
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(Color::Cyan))
+        .title(title);
+    f.render_widget(Clear, r);
+    if list.is_empty() {
+        f.render_widget(
+            Paragraph::new(format!(" no conversations recorded for {project}"))
+                .style(Style::new().fg(Color::DarkGray))
+                .block(block),
+            r,
+        );
+        return;
+    }
+    // Scroll so the selection stays visible.
+    let rows = h.saturating_sub(2) as usize;
+    let first = sel.saturating_sub(rows.saturating_sub(1));
+    let inner = w.saturating_sub(2) as usize;
+    let lines: Vec<Line> = list
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(rows)
+        .map(|(i, c)| {
+            let head = format!(
+                " {:>8}  {}  ",
+                format!("{} ago", age(c.age)),
+                &c.uuid[..8.min(c.uuid.len())]
+            );
+            let room = inner.saturating_sub(head.chars().count());
+            let title: String = if c.title.chars().count() > room {
+                c.title
+                    .chars()
+                    .take(room.saturating_sub(1))
+                    .chain(['…'])
+                    .collect()
+            } else {
+                c.title.clone()
+            };
+            let style = if i == sel {
+                Style::new().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::new()
+            };
+            Line::from(vec![
+                Span::styled(head, style.fg(Color::DarkGray)),
+                Span::styled(title, style),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines).block(block), r);
 }
 
 fn header_line(app: &App) -> Line<'static> {
@@ -137,7 +229,17 @@ fn footer_line(app: &App, leader: &str) -> Line<'static> {
                 ask,
             ),
             Span::raw(format!("{prompt}▏")),
-            Span::styled("  (optional · Enter start · Esc cancel)", dim),
+            Span::styled(
+                "  (optional · Enter start · Tab: prompt ⇄ resume · Esc cancel)",
+                dim,
+            ),
+        ]),
+        Mode::NewResume { .. } => Line::from(vec![
+            Span::styled(" resume: ", ask),
+            Span::styled(
+                "j/k move · Enter start · f fork · Tab: prompt ⇄ resume · Esc back",
+                dim,
+            ),
         ]),
         Mode::ConfirmRm { name, .. } => Line::from(Span::styled(
             format!(
@@ -335,6 +437,8 @@ fn render_help(f: &mut Frame, area: Rect, leader: &str) {
         "  Enter / i          open session (detached: resume)".into(),
         "  r                  resume / reopen".into(),
         "  n                  new session in this project".into(),
+        "                       then Tab: prompt ⇄ resume a recorded".into(),
+        "                       conversation (j/k, Enter, f = fork)".into(),
         "  x                  remove session (asks first)".into(),
         "  /  Esc             filter / clear filter".into(),
         "  Tab / a            this project <-> all projects".into(),
@@ -497,5 +601,44 @@ mod tests {
         app.mode = Mode::Help;
         let s = draw(&mut app, 80, 30);
         row_of(&s, "Inside a session press C-a");
+    }
+
+    #[test]
+    fn resume_list_renders_rows_fork_and_empty() {
+        let mut app = App::default();
+        app.set_data(vec![card("api", "a1")], vec!["api".into()], None);
+        let row = |i: u64, t: &str| ConvRow {
+            uuid: format!("{i}abcdef0-0000-4000-8000-000000000000"),
+            age: 7200 * i,
+            title: t.into(),
+        };
+        app.mode = Mode::NewResume {
+            project: "api".into(),
+            name: "feat".into(),
+            list: vec![
+                row(1, "fix the login redirect"),
+                row(2, &"long title ".repeat(20)),
+            ],
+            sel: 1,
+            fork: true,
+        };
+        let s = draw(&mut app, 80, 20);
+        row_of(&s, "resume a conversation in api → feat [fork]");
+        let r1 = row_of(&s, "1abcdef0");
+        assert!(s[r1].contains("2h ago") && s[r1].contains("fix the login redirect"));
+        let r2 = row_of(&s, "2abcdef0");
+        assert!(s[r2].contains("…"), "long titles are truncated: {}", s[r2]);
+        assert!(s.last().unwrap().contains("Tab: prompt ⇄ resume"));
+
+        app.mode = Mode::NewResume {
+            project: "api".into(),
+            name: "".into(),
+            list: vec![],
+            sel: 0,
+            fork: false,
+        };
+        let s = draw(&mut app, 80, 20);
+        row_of(&s, "no conversations recorded for api");
+        assert!(!s.iter().any(|l| l.contains("[fork]")));
     }
 }

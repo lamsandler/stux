@@ -12,7 +12,7 @@ use crate::commands::{self, new, outer_tmux, rm};
 use crate::config::Ctx;
 use crate::tmux::{self, Tmux};
 use crate::{live, state};
-use app::{Action, App, Card, Mode};
+use app::{Action, App, Card, ConvRow, Mode};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -118,12 +118,31 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
             name,
             prompt,
         } => {
-            let st = state::read(&ctx.home)?;
-            let repo = st
-                .project(&project)
-                .map(|p| p.repo.clone())
-                .ok_or_else(|| anyhow::anyhow!("unknown project {project}"))?;
+            let repo = project_repo(ctx, &project)?;
             let (_, w) = new::create_session(ctx, &repo, Some(&name), Some(prompt), None, None)?;
+            t.run(&["select-window", "-t", &w])?;
+        }
+        Action::LoadConversations { project, name } => {
+            let list = conversations(ctx, &project)?;
+            app.mode = Mode::NewResume {
+                project,
+                name,
+                list,
+                sel: 0,
+                fork: false,
+            };
+        }
+        Action::Adopt {
+            project,
+            name,
+            uuid,
+            fork,
+        } => {
+            let conversation = uuid::Uuid::parse_str(&uuid)?;
+            let repo = project_repo(ctx, &project)?;
+            let adopt = new::Adopt { conversation, fork };
+            let (_, w) = new::create_session(ctx, &repo, Some(&name), None, None, Some(adopt))?;
+            app.message = Some(new::adopt_note(conversation, fork));
             t.run(&["select-window", "-t", &w])?;
         }
         Action::Rm { id, force } => {
@@ -142,4 +161,39 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn project_repo(ctx: &Ctx, project: &str) -> Result<std::path::PathBuf> {
+    state::read(&ctx.home)?
+        .project(project)
+        .map(|p| p.repo.clone())
+        .ok_or_else(|| anyhow::anyhow!("unknown project {project}"))
+}
+
+/// Up to `MAX_CONVERSATIONS` recent conversations of a project (same lookup as
+/// `stux new --resume`), with titles.
+const MAX_CONVERSATIONS: usize = 20;
+
+fn conversations(ctx: &Ctx, project: &str) -> Result<Vec<ConvRow>> {
+    let repo = project_repo(ctx, project)?;
+    let Some(base) = crate::claude::config_dir() else {
+        return Ok(Vec::new());
+    };
+    let (cwds, worktrees) = new::conversation_scope(ctx, &repo, None);
+    let now = std::time::SystemTime::now();
+    Ok(
+        crate::claude::list_conversations(&base, &cwds, worktrees.as_deref())
+            .into_iter()
+            .take(MAX_CONVERSATIONS)
+            .map(|c| ConvRow {
+                uuid: c.uuid.to_string(),
+                age: now
+                    .duration_since(c.modified)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                title: crate::claude::conversation_title(&c.path)
+                    .unwrap_or_else(|| "(no messages)".into()),
+            })
+            .collect(),
+    )
 }

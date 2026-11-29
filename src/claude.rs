@@ -72,28 +72,174 @@ pub fn find_transcripts(base: &Path, prefix: &str) -> Vec<Uuid> {
     found
 }
 
-/// Most recently modified transcript recorded for one of `cwds` (first dir that has any).
-pub fn latest_transcript(base: &Path, cwds: &[PathBuf]) -> Option<(Uuid, PathBuf)> {
-    cwds.iter().find_map(|cwd| {
-        let dir = base.join("projects").join(encode_cwd(cwd));
-        std::fs::read_dir(dir)
-            .ok()?
-            .flatten()
-            .filter_map(|f| {
-                let p = f.path();
-                let u = Uuid::parse_str(&p.file_stem()?.to_string_lossy()).ok()?;
-                (p.extension()? == "jsonl").then_some(())?;
-                let modified = f.metadata().ok()?.modified().ok()?;
-                Some((modified, u, p))
-            })
-            .max_by_key(|(m, _, _)| *m)
-            .map(|(_, u, p)| (u, p))
+/// A recorded conversation that can be resumed.
+#[derive(Debug, Clone)]
+pub struct Conversation {
+    pub uuid: Uuid,
+    pub modified: std::time::SystemTime,
+    pub path: PathBuf,
+}
+
+/// How much of a transcript's head and tail we read for titles and cwd checks.
+const PEEK_BYTES: u64 = 64 * 1024;
+
+/// First and last `PEEK_BYTES` of a file (one string when the file is small).
+fn peek(path: &Path) -> (String, String) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return (String::new(), String::new());
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut head = Vec::new();
+    let _ = (&mut f).take(PEEK_BYTES).read_to_end(&mut head);
+    let mut tail = Vec::new();
+    if len > PEEK_BYTES * 2 && f.seek(SeekFrom::Start(len - PEEK_BYTES)).is_ok() {
+        let _ = f.take(PEEK_BYTES).read_to_end(&mut tail);
+    } else if len > PEEK_BYTES {
+        let _ = f.read_to_end(&mut tail);
+    }
+    (
+        String::from_utf8_lossy(&head).into_owned(),
+        String::from_utf8_lossy(&tail).into_owned(),
+    )
+}
+
+/// The `cwd` claude recorded in a transcript (first line that has one).
+fn recorded_cwd(head: &str) -> Option<PathBuf> {
+    head.lines().find_map(|l| {
+        let v: serde_json::Value = serde_json::from_str(l).ok()?;
+        v.get("cwd")?.as_str().map(PathBuf::from)
     })
+}
+
+/// Conversations recorded for a repo: transcripts in the encoded dirs of `cwds` (the main
+/// checkout), plus those whose recorded cwd lies under `worktrees` (`<worktree_root>/<project>`).
+/// Most recent first, deduplicated by uuid.
+pub fn list_conversations(
+    base: &Path,
+    cwds: &[PathBuf],
+    worktrees: Option<&Path>,
+) -> Vec<Conversation> {
+    let projects = base.join("projects");
+    let exact: Vec<String> = cwds.iter().map(|c| encode_cwd(c)).collect();
+    let wt_prefix = worktrees.map(|w| format!("{}-", encode_cwd(w)));
+    let mut out: Vec<Conversation> = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(&projects) else {
+        return out;
+    };
+    for dir in dirs.flatten() {
+        let name = dir.file_name().to_string_lossy().into_owned();
+        let is_exact = exact.contains(&name);
+        // Encoded names lose separators (`repo-2` vs `repo/2`): confirm via the recorded cwd.
+        let maybe_wt = wt_prefix.as_ref().is_some_and(|p| name.starts_with(p));
+        if !is_exact && !maybe_wt {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let p = f.path();
+            let Some(uuid) = p
+                .file_stem()
+                .and_then(|s| Uuid::parse_str(&s.to_string_lossy()).ok())
+                .filter(|_| p.extension().is_some_and(|e| e == "jsonl"))
+            else {
+                continue;
+            };
+            if !is_exact {
+                let cwd = recorded_cwd(&peek(&p).0);
+                if !cwd.is_some_and(|c| worktrees.is_some_and(|w| c.starts_with(w))) {
+                    continue;
+                }
+            }
+            let Ok(modified) = f.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            match out.iter_mut().find(|c| c.uuid == uuid) {
+                Some(c) if c.modified >= modified => {}
+                Some(c) => {
+                    *c = Conversation {
+                        uuid,
+                        modified,
+                        path: p,
+                    }
+                }
+                None => out.push(Conversation {
+                    uuid,
+                    modified,
+                    path: p,
+                }),
+            }
+        }
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.modified));
+    out
+}
+
+/// One-line title for a transcript: its custom title, else claude's generated title, else the
+/// first real user message (no meta lines, tool results or `<command…>` wrappers).
+pub fn conversation_title(path: &Path) -> Option<String> {
+    let (head, tail) = peek(path);
+    title_from_lines(head.lines().chain(tail.lines()))
+}
+
+/// See [`conversation_title`]. Later title lines win (a rename is appended).
+pub fn title_from_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    let (mut custom, mut ai, mut first_user) = (None, None, None);
+    for l in lines {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else {
+            continue; // includes lines cut off by the head/tail window
+        };
+        let text = |k: &str| v.get(k).and_then(|t| t.as_str()).map(str::to_string);
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("custom-title") => custom = text("customTitle").or(custom),
+            Some("ai-title") => ai = text("aiTitle").or(ai),
+            Some("user") if first_user.is_none() => {
+                let meta = v.get("isMeta").and_then(|m| m.as_bool()).unwrap_or(false)
+                    || v.get("isSidechain")
+                        .and_then(|m| m.as_bool())
+                        .unwrap_or(false);
+                if !meta {
+                    first_user = user_text(v.get("message").and_then(|m| m.get("content")));
+                }
+            }
+            _ => {}
+        }
+    }
+    [custom, ai, first_user]
+        .into_iter()
+        .flatten()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|t| !t.is_empty())
+}
+
+/// Text a human typed: a string, or the first `text` block; skips tool results and
+/// `<…>`-wrapped command/system content.
+fn user_text(content: Option<&serde_json::Value>) -> Option<String> {
+    let real = |t: &str| {
+        let t = t.trim();
+        (!t.is_empty() && !t.starts_with('<')).then(|| t.to_string())
+    };
+    match content? {
+        serde_json::Value::String(s) => real(s),
+        serde_json::Value::Array(items) => items.iter().find_map(|i| {
+            (i.get("type")?.as_str()? == "text")
+                .then(|| real(i.get("text")?.as_str()?))
+                .flatten()
+        }),
+        _ => None,
+    }
 }
 
 /// Resolve `stux new --resume [<uuid-or-prefix>]`: a prefix must match exactly one transcript;
 /// no value picks the latest conversation recorded for one of `cwds`.
-pub fn resolve_conversation(base: &Path, arg: Option<&str>, cwds: &[PathBuf]) -> Result<Uuid> {
+pub fn resolve_conversation(
+    base: &Path,
+    arg: Option<&str>,
+    cwds: &[PathBuf],
+    worktrees: Option<&Path>,
+) -> Result<Uuid> {
     match arg.map(str::trim).filter(|a| !a.is_empty()) {
         Some(prefix) => match find_transcripts(base, prefix).as_slice() {
             [u] => Ok(*u),
@@ -110,8 +256,8 @@ pub fn resolve_conversation(base: &Path, arg: Option<&str>, cwds: &[PathBuf]) ->
                     .join(", ")
             ),
         },
-        None => match latest_transcript(base, cwds) {
-            Some((u, _)) => Ok(u),
+        None => match list_conversations(base, cwds, worktrees).first() {
+            Some(c) => Ok(c.uuid),
             None => bail!(
                 "no Claude conversations recorded for {} (looked in {})",
                 cwds.first()
@@ -280,17 +426,17 @@ mod tests {
         transcript(base, "/other", "bbbb3333-3333-4333-8333-333333333333");
         std::fs::write(base.join("projects/-r/notes.jsonl"), "").unwrap();
 
-        let u = resolve_conversation(base, Some("bbbb"), &[]).unwrap();
+        let u = resolve_conversation(base, Some("bbbb"), &[], None).unwrap();
         assert_eq!(u.to_string(), "bbbb3333-3333-4333-8333-333333333333");
         assert_eq!(
-            resolve_conversation(base, Some("AAAA1"), &[])
+            resolve_conversation(base, Some("AAAA1"), &[], None)
                 .unwrap()
                 .to_string(),
             "aaaa1111-1111-4111-8111-111111111111"
         );
-        let e = resolve_conversation(base, Some("aaaa"), &[]).unwrap_err();
+        let e = resolve_conversation(base, Some("aaaa"), &[], None).unwrap_err();
         assert!(e.to_string().contains("matches 2"), "{e}");
-        let e = resolve_conversation(base, Some("cccc"), &[]).unwrap_err();
+        let e = resolve_conversation(base, Some("cccc"), &[], None).unwrap_err();
         assert!(
             e.to_string().contains("no Claude conversation matches"),
             "{e}"
@@ -307,10 +453,94 @@ mod tests {
         transcript(base, "/elsewhere", "cccc4444-4444-4444-8444-444444444444");
         let cwds = [PathBuf::from("/nope"), PathBuf::from("/r")];
         assert_eq!(
-            resolve_conversation(base, None, &cwds).unwrap().to_string(),
+            resolve_conversation(base, None, &cwds, None)
+                .unwrap()
+                .to_string(),
             "bbbb3333-3333-4333-8333-333333333333"
         );
-        let e = resolve_conversation(base, None, &[PathBuf::from("/empty")]).unwrap_err();
+        let e = resolve_conversation(base, None, &[PathBuf::from("/empty")], None).unwrap_err();
         assert!(e.to_string().contains("-empty"), "{e}");
+    }
+
+    // Synthetic lines shaped like real transcripts (keys/types only; no real content).
+    const META: &str = r#"{"type":"mode","mode":"default","sessionId":"s"}"#;
+    const CAVEAT: &str = r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat: x</local-command-caveat>"}}"#;
+    const COMMAND: &str = r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#;
+    const TOOL_RESULT: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"output"}]}}"#;
+    const SIDECHAIN: &str =
+        r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"subagent task"}}"#;
+    const FIRST: &str = r#"{"type":"user","cwd":"/r","message":{"role":"user","content":"  Fix the login\n redirect   please "}}"#;
+    const BLOCKS: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"Add a board"}]}}"#;
+    const AI: &str = r#"{"type":"ai-title","aiTitle":"Login redirect fix","sessionId":"s"}"#;
+    const CUSTOM: &str = r#"{"type":"custom-title","customTitle":"my login work","sessionId":"s"}"#;
+    const ASSISTANT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Sure"}]}}"#;
+
+    #[test]
+    fn title_prefers_custom_then_ai_then_first_user_message() {
+        let t = |ls: &[&str]| title_from_lines(ls.iter().copied());
+        let base = [
+            META,
+            CAVEAT,
+            COMMAND,
+            TOOL_RESULT,
+            SIDECHAIN,
+            FIRST,
+            ASSISTANT,
+        ];
+        assert_eq!(t(&base).as_deref(), Some("Fix the login redirect please"));
+        let mut with_ai = base.to_vec();
+        with_ai.push(AI);
+        assert_eq!(t(&with_ai).as_deref(), Some("Login redirect fix"));
+        with_ai.insert(1, CUSTOM);
+        assert_eq!(t(&with_ai).as_deref(), Some("my login work"));
+        // Text blocks: skip wrapped system content, take the first real text.
+        assert_eq!(t(&[META, BLOCKS]).as_deref(), Some("Add a board"));
+        // Nothing usable; truncated/garbage lines are ignored.
+        assert_eq!(
+            t(&[META, CAVEAT, TOOL_RESULT, "{\"type\":\"user\",\"mess"]),
+            None
+        );
+    }
+
+    #[test]
+    fn title_reads_head_and_tail_of_large_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("t.jsonl");
+        let filler = format!("{ASSISTANT}\n").repeat(3000); // > 2 × 64 KB
+        std::fs::write(&p, format!("{FIRST}\n{filler}{CUSTOM}\n")).unwrap();
+        assert_eq!(conversation_title(&p).as_deref(), Some("my login work"));
+    }
+
+    #[test]
+    fn list_includes_stux_worktrees_by_recorded_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        transcript(base, "/r", "aaaa1111-1111-4111-8111-111111111111");
+        // A worktree of project "p" and one of project "p-2" (same encoded prefix).
+        for (cwd, uuid) in [
+            ("/wt/p/feat", "bbbb2222-2222-4222-8222-222222222222"),
+            ("/wt/p-2/x", "cccc3333-3333-4333-8333-333333333333"),
+        ] {
+            let dir = base.join("projects").join(encode_cwd(Path::new(cwd)));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(format!("{uuid}.jsonl")),
+                format!("{{\"type\":\"user\",\"cwd\":\"{cwd}\"}}\n"),
+            )
+            .unwrap();
+        }
+        let got: Vec<String> =
+            list_conversations(base, &[PathBuf::from("/r")], Some(Path::new("/wt/p")))
+                .iter()
+                .map(|c| c.uuid.to_string()[..4].to_string())
+                .collect();
+        assert!(
+            got.contains(&"aaaa".into()) && got.contains(&"bbbb".into()),
+            "{got:?}"
+        );
+        assert!(
+            !got.contains(&"cccc".into()),
+            "p-2's worktree is not p's: {got:?}"
+        );
     }
 }

@@ -195,13 +195,22 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `w` / `b` | next / previous project section (`b` goes to the start of the current section first) |
 | `Enter` / `i` | open the selected session; a detached one is resumed in a new window |
 | `r` | resume / reopen: detached → new window; exited → `r` in its exit menu; dead pane → respawn |
-| `n` | new session in the selected section's project: an inline prompt asks for the name (empty = generated), then an optional prompt |
+| `n` | new session in the selected section's project: an inline prompt asks for the name (empty = generated); the second step is either an optional prompt or, after `Tab` (prompt ⇄ resume), a list of the project's recorded conversations (§5.4) |
 | `x` | remove: `y/N`; a dirty worktree is refused, then `F` forces and any other key cancels |
 | `/` , `Esc` | filter by name, branch or id (empty sections are hidden while filtering); `Esc` clears it |
 | `Tab` / `a` | toggle scope: selected project ↔ all projects |
 | `?` | help overlay (any key closes it) |
 | `q` | detach the client |
 | `s`, `p` | (M2) spec viewer, full-width preview |
+
+**`n` → resume step** (§5.4)
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `gg` / `G` | move in the list |
+| `f` | toggle fork (header shows `[fork]`) |
+| `Enter` | create the session continuing that conversation (`--resume <uuid>`, or a fork) |
+| `Tab` / `Esc` | back to the prompt step |
 
 **Focus view** (after `C-]`)
 
@@ -216,6 +225,25 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `d` | detach |
 | `?` | help popup |
 | `C-]` | send a literal `C-]` |
+
+### 5.4 Resuming a conversation from the board
+
+The `n` flow's second step has two modes, toggled with `Tab`: **prompt** and **resume**.
+
+**The list:**
+- **Which conversations:** the same lookup as `stux new --resume` (§7.4): transcripts recorded for the project's main checkout, plus those whose recorded `cwd` lies under `<worktree_root>/<project>/`, its stux worktrees. Encoded dir names are ambiguous (`p-2` vs `p/2`), so the recorded cwd decides.
+- **Order:** deduplicated by uuid, most recent first, at most 20.
+- **Rows:** `2h ago`, the first 8 characters of the uuid, and a title, truncated to fit with `…`.
+- **Title:** the first match wins:
+  1. the transcript's `custom-title` (the user's rename),
+  2. claude's `ai-title`,
+  3. the first real user message.
+
+  "Real" excludes `isMeta` and sidechain lines, `tool_result` blocks, and `<…>`-wrapped command or system text.
+- **Reading cost:** only the first and last 64 KB of each file are read, since a rename is appended later in the file.
+- **Empty list:** "no conversations recorded for <project>".
+
+**Creating the session:** `Enter` goes through the same `create_session(…, Adopt { conversation, fork })` path as the CLI. When not forking, the board's status line then shows the don't-run-twice note.
 
 With `alt_bindings = true`, `M-h` / `M-l` / `M-b` also work without the leader. This is off by default because `M-b`/`M-f` are word motions in Claude's input.
 
@@ -325,7 +353,7 @@ Use case: continue a conversation that started outside stux (for example in the 
 - **Transcripts:** `$CLAUDE_CONFIG_DIR` (default `~/.claude`) `/projects/<encoded cwd>/<uuid>.jsonl`. In the encoded cwd, every non-alphanumeric character becomes `-` (`/Users/x/a.b` → `-Users-x-a-b`).
 
 **Resolving which conversation:**
-- **No value:** the most recently modified transcript in the encoded dir of the repo's main checkout. Both the canonical path and the path as given are tried. stux prints which conversation it picked.
+- **No value:** the most recently modified transcript recorded for the repo: its main checkout (both the canonical path and the path as given are tried) or one of its stux worktrees, decided by the transcript's recorded `cwd`. stux prints which conversation it picked.
 - **With a value:** a uuid or unique prefix, searched across all project dirs and deduplicated by uuid. No match, or more than one, is an error.
 - **Conflicts:** `--resume` cannot be combined with `--prompt`.
 - **Argument order:** `--resume` takes an optional value, so the session name must come before it: `stux new my-feature --resume`.

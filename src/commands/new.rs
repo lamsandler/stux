@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use super::{attach, ensure_session, spawn_window};
@@ -26,7 +26,7 @@ pub fn new(
         .context("resolving the repository path")?;
     let adopt = match resume {
         None => None,
-        Some(arg) => Some(adopt_conversation(&repo, &cwd, Some(&arg), fork)?),
+        Some(arg) => Some(adopt_conversation(ctx, &repo, &cwd, Some(&arg), fork)?),
     };
     let (sess, window) = create_session(ctx, &repo, name.as_deref(), prompt, base, adopt)?;
     println!(
@@ -55,31 +55,60 @@ pub struct Adopt {
     pub fork: bool,
 }
 
-/// Resolve `--resume [<uuid-or-prefix>]` and tell the user what was picked.
-fn adopt_conversation(repo: &Path, cwd: &Path, arg: Option<&str>, fork: bool) -> Result<Adopt> {
-    let base = claude::config_dir().context("can't locate Claude's config dir (set HOME)")?;
-    // Claude records the cwd it ran in; try the canonical repo path and the one we were given.
+/// Where to look for a repo's conversations: its main checkout (canonical and as given) and,
+/// once registered, its stux worktrees.
+pub fn conversation_scope(
+    ctx: &Ctx,
+    repo: &Path,
+    raw: Option<PathBuf>,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
     let mut cwds = vec![repo.to_path_buf()];
-    if let Ok(raw) = git::main_checkout(cwd)
-        && raw != repo
-    {
+    if let Some(raw) = raw.filter(|r| r != repo) {
         cwds.push(raw);
     }
-    let conversation = claude::resolve_conversation(&base, arg, &cwds)?;
+    let worktrees = state::read(&ctx.home)
+        .ok()
+        .and_then(|st| {
+            st.projects
+                .iter()
+                .find(|p| p.repo == repo)
+                .map(|p| p.name.clone())
+        })
+        .map(|name| ctx.worktree_root().join(name));
+    (cwds, worktrees)
+}
+
+/// The warning shown after adopting a conversation.
+pub fn adopt_note(conversation: Uuid, fork: bool) -> String {
+    if fork {
+        format!("forked {conversation}; the original conversation stays untouched")
+    } else {
+        format!(
+            "{conversation} must not be running anywhere else at the same time; \
+             exit it there first, or use fork"
+        )
+    }
+}
+
+/// Resolve `--resume [<uuid-or-prefix>]` and tell the user what was picked.
+fn adopt_conversation(
+    ctx: &Ctx,
+    repo: &Path,
+    cwd: &Path,
+    arg: Option<&str>,
+    fork: bool,
+) -> Result<Adopt> {
+    let base = claude::config_dir().context("can't locate Claude's config dir (set HOME)")?;
+    // Claude records the cwd it ran in; try the canonical repo path and the one we were given.
+    let (cwds, worktrees) = conversation_scope(ctx, repo, git::main_checkout(cwd).ok());
+    let conversation = claude::resolve_conversation(&base, arg, &cwds, worktrees.as_deref())?;
     if arg.is_none_or(|a| a.trim().is_empty()) {
         eprintln!(
             "stux: resuming the latest conversation for {}: {conversation}",
             repo.display()
         );
     }
-    if fork {
-        eprintln!("stux: forking {conversation}; the original conversation stays untouched");
-    } else {
-        eprintln!(
-            "stux: note: {conversation} must not be running anywhere else at the same time; \
-             exit it there first, or use --fork"
-        );
-    }
+    eprintln!("stux: note: {}", adopt_note(conversation, fork));
     Ok(Adopt { conversation, fork })
 }
 

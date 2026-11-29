@@ -43,6 +43,7 @@ stux new my-feature --resume 3f2a         # a specific one (uuid or unique prefi
 stux new try-b --resume 3f2a --fork       # continue a copy; the original stays untouched
 ```
 
+- On the board, `n`, a name, then `Tab` lists the project's recent conversations (from the main checkout and its stux worktrees) with their titles.
 - Put the name **before** `--resume`, since `--resume` takes an optional value.
 - Without `--fork`, exit the conversation where it is running first, so two Claudes don't write to it at once.
 - `--resume` can't be combined with `--prompt`.
@@ -67,7 +68,7 @@ Plain `stux` opens the **board**, your home screen. It shows every session as a 
 | `w` / `b` | next / previous project |
 | `Enter` / `i` | open the session; detached sessions (e.g. after a reboot) are resumed |
 | `r` | resume or reopen a detached or exited session |
-| `n` | new session in the selected project (asks for a name and an optional prompt) |
+| `n` | new session in the selected project: a name, then an optional prompt, or press `Tab` to **resume** one of the project's recorded Claude conversations instead (`j`/`k` pick, `f` fork, `Enter` start, `Esc` back) |
 | `x` | remove the session (asks `y/N`; a dirty worktree asks again, `F` forces) |
 | `/` , `Esc` | filter, clear the filter |
 | `Tab` / `a` | this project / all projects |
