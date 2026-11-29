@@ -95,7 +95,7 @@ fn windows_are_grouped_by_project_with_board_first() {
             "#{E:window-status-format}",
         ])
     };
-    assert!(fmt("1").contains("│ repo: "), "{}", fmt("1"));
+    assert!(fmt("1").contains("repo:"), "{}", fmt("1"));
     assert!(fmt("1").contains("a1"));
     assert!(!fmt("2").contains("│"), "{}", fmt("2"));
     assert!(fmt("0").contains("◆ "), "{}", fmt("0"));

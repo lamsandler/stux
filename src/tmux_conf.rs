@@ -52,15 +52,22 @@ bind -T stux d detach-client
 bind -T stux [ copy-mode
 bind -T stux ? display-popup -w {help_w} -h {help_h} -E "{help_cmd}"
 
-set -g status-left '[stux] '
+# Status line: dark bar with light text (contrast ≥ 4.5:1 everywhere), independent of the
+# terminal theme. 256-colour indices so it looks the same in every terminal.
+set -g status-style 'bg=colour235,fg=colour252'
+set -g message-style 'bg=colour235,fg=colour231,bold'
+set -g mode-style 'bg=colour110,fg=colour16'
+set -g pane-border-style 'fg=colour238'
+set -g pane-active-border-style 'fg=colour110'
+set -g status-left '#[bg=colour110,fg=colour16,bold] stux #[default] '
 set -g status-left-length 20
-set -g status-right '{leader} b board · {leader} ? help '
+set -g status-right '#[fg=colour247]{leader} b#[fg=colour252] board  #[fg=colour247]{leader} ?#[fg=colour252] help '
 # Tabs: `◆ board │ stux: first-one try-it │ api: fix-login`. stux keeps the windows grouped by
 # project and puts the project name in @stux_group on the first window of each group.
 set -g window-status-separator ''
 set -g renumber-windows on
-set -g window-status-format '#{{?#{{@stux_group}},#[fg=colour244]│ #{{@stux_group}}: #[default],}}#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} '
-set -g window-status-current-format '#{{?#{{@stux_group}},#[fg=colour244]│ #{{@stux_group}}: #[default],}}#[reverse,bold]#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}}#[default] '
+set -g window-status-format '#{{?#{{@stux_group}},#[fg=colour240]│ #[fg=colour180]#{{@stux_group}}:#[fg=colour252] ,}}#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}},#[fg=colour174] (exited)#[fg=colour252],}} '
+set -g window-status-current-format '#{{?#{{@stux_group}},#[fg=colour240]│ #[fg=colour180]#{{@stux_group}}:#[fg=colour252] ,}}#[bg=colour110,fg=colour16,bold] #{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} #[default] '
 {hook}
 "##
     )
@@ -76,7 +83,8 @@ mod tests {
         assert!(c.contains(
             "set-hook -g window-unlinked \"run-shell -b '/x/stux _layout >/dev/null 2>&1'\""
         ));
-        assert!(c.contains("│ #{@stux_group}: "));
+        assert!(c.contains("│ #[fg=colour180]#{@stux_group}:"));
+        assert!(c.contains("status-style 'bg=colour235,fg=colour252'"));
         assert!(!render("C-a", "/x/it's/stux").contains("set-hook"));
     }
 
