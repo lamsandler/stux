@@ -41,8 +41,9 @@ pub fn run(id: &str, resume: bool) -> Result<()> {
         stty_set(tty.as_deref());
         set_exited(pane.as_deref(), true);
         match outcome {
-            Ok(how) => println!("\n\x1b[1mclaude {how}\x1b[0m"),
-            Err(e) => eprintln!("\n\x1b[1mstux: {e:#}\x1b[0m"),
+            // Explicit \r\n: claude may leave the terminal with output post-processing off.
+            Ok(how) => print!("\r\n\x1b[1mclaude {how}\x1b[0m\r\n"),
+            Err(e) => eprint!("\r\n\x1b[1mstux: {e:#}\x1b[0m\r\n"),
         }
         match menu(&ctx, id, pane.as_deref(), tty.as_deref())? {
             Next::Resume => resume = true,
@@ -115,27 +116,19 @@ fn spawn(mut cmd: Command) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
-/// Wait for the child to exit. If it suspends itself (claude's Ctrl-Z), there is no shell to
-/// `fg` it, so offer to continue it instead of hanging.
+/// Wait for the child to exit. No WUNTRACED/stop handling: the pane's process group is orphaned
+/// (its parent, the tmux server, is in another session), so the kernel drops Ctrl-Z for it.
 fn wait(child: Child) -> Result<String> {
     let pid = child.id() as libc::pid_t;
     loop {
         let mut status = 0;
-        let r = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
+        let r = unsafe { libc::waitpid(pid, &mut status, 0) };
         if r < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(err).context("waiting for claude");
-        }
-        if libc::WIFSTOPPED(status) {
-            print!("\r\n[claude suspended — press any key to continue it]");
-            let _ = std::io::stdout().flush();
-            let _ = read_key();
-            // Continue the whole process group (claude and any children it stopped with it).
-            unsafe { libc::kill(0, libc::SIGCONT) };
-            continue;
         }
         if libc::WIFEXITED(status) {
             return Ok(match libc::WEXITSTATUS(status) {
@@ -162,7 +155,10 @@ const MENU: &str = "\
 
 fn menu(ctx: &Ctx, id: &str, pane: Option<&str>, tty: Option<&str>) -> Result<Next> {
     loop {
-        println!("\n{MENU}");
+        print!("\r\n{}\r\n", MENU.replace('\n', "\r\n"));
+        let _ = std::io::stdout().flush();
+        // Drop keys typed while claude was dying, so they can't pick a menu entry.
+        unsafe { libc::tcflush(0, libc::TCIFLUSH) };
         let Some(key) = read_key() else {
             // No terminal to read from (shouldn't happen in tmux): don't spin.
             bail!("no terminal; leaving the pane as is");
@@ -175,12 +171,15 @@ fn menu(ctx: &Ctx, id: &str, pane: Option<&str>, tty: Option<&str>) -> Result<Ne
                 println!("(shell in {} — `exit` to return)", s.worktree.display());
                 let mut cmd = Command::new(&shell);
                 cmd.current_dir(&s.worktree);
+                // While the shell runs, the board's `r` must not type into this pane.
+                set_flag(pane, "@stux_shell", true);
                 match spawn(cmd) {
                     Ok(mut c) => {
                         let _ = c.wait();
                     }
                     Err(e) => eprintln!("stux: starting {shell}: {e}"),
                 }
+                set_flag(pane, "@stux_shell", false);
                 stty_set(tty);
             }
             b'd' => {
@@ -199,11 +198,16 @@ fn menu(ctx: &Ctx, id: &str, pane: Option<&str>, tty: Option<&str>) -> Result<Ne
 
 /// Mark the window as "claude exited" so `ls` and the status line can say so.
 fn set_exited(pane: Option<&str>, exited: bool) {
+    set_flag(pane, "@stux_exited", exited);
+}
+
+/// Set (`1`) or unset a window user option on our own window.
+fn set_flag(pane: Option<&str>, name: &str, on: bool) {
     let Some(p) = pane else { return };
-    let args: &[&str] = if exited {
-        &["set-option", "-w", "-t", p, "@stux_exited", "1"]
+    let args: &[&str] = if on {
+        &["set-option", "-w", "-t", p, name, "1"]
     } else {
-        &["set-option", "-w", "-u", "-t", p, "@stux_exited"]
+        &["set-option", "-w", "-u", "-t", p, name]
     };
     let _ = Tmux::inner().run(args);
 }

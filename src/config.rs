@@ -104,6 +104,10 @@ fn parse(text: &str) -> Result<Config> {
 /// tmux key names: letters, digits, dashes and a few brackets/punctuation
 /// (e.g. `C-]`, `C-a`, `C-Space`, `M-x`, `F12`). Nothing tmux.conf would parse specially.
 fn validate_leader(k: &str) -> Result<()> {
+    // C-[ is Escape, which Claude needs (SPEC §5.2).
+    if ["c-[", "escape", "esc"].contains(&k.to_ascii_lowercase().as_str()) {
+        bail!("invalid leader {k:?}: that is the Escape key, which Claude needs");
+    }
     let ok = |c: char| c.is_ascii_alphanumeric() || "-[]/^_.,".contains(c);
     if k.is_empty() || !k.chars().all(ok) {
         bail!("invalid leader {k:?}: use a tmux key name like \"C-]\" or \"C-a\"");
@@ -119,7 +123,15 @@ mod tests {
     fn unknown_keys_are_ignored_and_leader_validated() {
         let c = parse("bogus = 1\nspec_globs = [\"x\"]\nleader = \"C-a\"").unwrap();
         assert_eq!(c.leader, "C-a");
-        for bad in ["", "C-a; kill-server", "C a", "\"x\""] {
+        for bad in [
+            "",
+            "C-a; kill-server",
+            "C a",
+            "\"x\"",
+            "C-[",
+            "c-[",
+            "Escape",
+        ] {
             assert!(parse(&format!("leader = {bad:?}")).is_err(), "{bad}");
         }
     }

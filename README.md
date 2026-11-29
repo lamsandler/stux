@@ -73,7 +73,7 @@ stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untou
 | `?` | help |
 | `C-]` | send a literal `C-]` |
 
-`C-]` is the default because Claude doesn't use it and macOS doesn't take it (`C-Space` switches input sources on macOS). If it's awkward on your keyboard layout, set `leader` in the config; `C-a` is a common choice.
+`C-]` is the default because Claude doesn't use it and macOS doesn't take it (`C-Space` switches input sources on macOS). If it's awkward on your keyboard layout, set `leader` in the config; `C-a` is a common choice. With `C-a`, Claude's own start-of-line key is shadowed; press `C-a C-a` to send it. `C-[` (Escape) is rejected because Claude needs Escape.
 
 **When Claude exits** (`/exit`, a crash, a bad flag), the window stays open with a menu, and `ls` shows `exited`:
 

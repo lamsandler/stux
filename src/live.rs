@@ -145,6 +145,7 @@ mod tests {
             pane_id: "%1".into(),
             dead: false,
             exited: false,
+            shell: false,
         };
         assert_eq!(
             status_of(Some(&w), Some(" Accessing workspace:")),

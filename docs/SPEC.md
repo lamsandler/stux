@@ -156,9 +156,9 @@ copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never 
 ### 5.1 Screens
 
 1. **Board** (`stux _board`, in the window tagged `@stux_board`). This is the home screen, and plain `stux` lands here.
-   - **Lifecycle:** the board is the first window of session `stux`. `stux`, `stux new` and every server start recreate it (`new-window -b -t =stux:^`) if it was killed, and respawn it if its process died.
+   - **Lifecycle:** the board is the first window of session `stux`. `stux`, `stux new` and every server start recreate it (`new-window -b -t =stux:^`) if it was killed, and respawn it if its process died. `<leader> b` also revives a dead board with a bare `respawn-pane -k`, which works because `STUX_HOME` and `STUX_TMUX_SOCKET` are set in the server's global environment.
    - **Layout:** one titled section per project, with cards in a grid (34×8 each, as many per row as fit). Projects without sessions still get a section with a "press n" hint, so `n` works there. When nothing is registered, an empty-state hint points to `stux new`. The view scrolls to keep the selection visible.
-   - **Cards:** name (title), live status (`running` / `trust?` / `exited` / `detached`), age since creation, id, branch, and a 4-line preview. M2 adds the `orch` and `done` badges.
+   - **Cards:** name (title, with the id on the right), live status (`running` / `trust?` / `exited` / `detached`), `created 3h ago`, branch, and a 4-line preview. The header counts the sessions in scope (`2 of 5 sessions` when scoped). M2 adds the `orch` and `done` badges.
    - **Scope:** the board shows either one project or all of them. The source of truth is the global tmux option `@stux_scope` (a project name, or empty for all).
      - `stux` sets it from the cwd: inside a registered repo or one of its worktrees, that project; anywhere else, all projects.
      - `Tab`/`a` toggles it, between all projects and the selected card's project.
@@ -380,7 +380,7 @@ The reviewer verified that these build together on Rust 1.96 in a scratch crate.
 | `serde` (derive), `serde_json` | 1.0 | state.json |
 | `toml` | 1.2 | config.toml |
 | `anyhow` | 1.0 | errors |
-| `ratatui` | 0.30 | board TUI; use the re-exported `ratatui::crossterm`. Previews are plain text, so `ansi-to-tui` was dropped in M1. |
+| `ratatui` | 0.30 | board TUI, `default-features = false, features = ["crossterm"]` (101 crates in total); use the re-exported `ratatui::crossterm`. Previews are plain text, so `ansi-to-tui` was dropped in M1. |
 | `uuid` (v4) | 1.29 | `--session-id` |
 | dev: `tempfile` | 3.27 | integration tests |
 

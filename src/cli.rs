@@ -39,7 +39,8 @@ The leader defaults to C-]. Change it in ~/.stux/config.toml (or $STUX_HOME/conf
     version,
     about = ABOUT,
     long_about = LONG_ABOUT,
-    after_help = AFTER_HELP,
+    after_help = "Run `stux --help` for examples, board keys and how to change the leader key.",
+    after_long_help = AFTER_HELP,
     args_conflicts_with_subcommands = true
 )]
 pub struct Cli {

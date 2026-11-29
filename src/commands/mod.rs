@@ -62,7 +62,8 @@ pub fn ensure_session(ctx: &Ctx) -> Result<Tmux> {
     std::fs::write(&conf, tmux_conf::render(&ctx.cfg.leader))
         .with_context(|| format!("writing {}", conf.display()))?;
     let t = outer_tmux(ctx);
-    if t.has_session() {
+    let fresh = !t.has_session();
+    if !fresh {
         // If the leader changed, drop the old root binding before re-sourcing.
         let old = t.run(&["show-options", "-gqv", "@stux_leader"])?;
         let old = old.trim();
@@ -70,6 +71,7 @@ pub fn ensure_session(ctx: &Ctx) -> Result<Tmux> {
             let _ = t.run(&["unbind-key", "-n", old]);
         }
         t.run(&["source-file", &conf.to_string_lossy()])?;
+        set_global_env(ctx, &t)?;
         ensure_board(ctx, &t)?;
     } else {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ctx.home.clone());
@@ -82,8 +84,22 @@ pub fn ensure_session(ctx: &Ctx) -> Result<Tmux> {
         args.extend([exe()?, "_board".into()]);
         let w = t.run(&args)?;
         t.run(&["set-option", "-w", "-t", w.trim(), "@stux_board", "1"])?;
+        set_global_env(ctx, &t)?;
     }
     Ok(t)
+}
+
+/// Server-wide environment, so a bare `respawn-pane` (the leader `b` binding reviving a dead
+/// board) still points at the right home and socket.
+fn set_global_env(ctx: &Ctx, t: &Tmux) -> Result<()> {
+    t.run(&[
+        "set-environment",
+        "-g",
+        "STUX_HOME",
+        &ctx.home.to_string_lossy(),
+    ])?;
+    t.run(&["set-environment", "-g", "STUX_TMUX_SOCKET", &ctx.socket])?;
+    Ok(())
 }
 
 /// The board window's id; recreates it (as the first window) if it was killed,
@@ -174,6 +190,11 @@ pub fn resume_session(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
         args.extend(window_env(ctx));
         args.extend([exe()?, "_run".into(), s.id.clone(), "--resume".into()]);
         t.run(&args)?;
+    } else if w.exited && w.shell {
+        bail!(
+            "{} has a shell open from its exit menu; exit the shell, then press r there",
+            s.name
+        );
     } else if w.exited {
         t.run(&["send-keys", "-t", &w.pane_id, "r"])?;
     }

@@ -78,6 +78,16 @@ pub fn render(f: &mut Frame, app: &App, leader: &str) {
 
 fn header_line(app: &App) -> Line<'static> {
     let total = app.cards.len();
+    let shown = app
+        .cards
+        .iter()
+        .filter(|c| app.scope.as_ref().is_none_or(|s| *s == c.project))
+        .count();
+    let count = if shown == total {
+        format!("{total} sessions")
+    } else {
+        format!("{shown} of {total} sessions")
+    };
     let scope = match &app.scope {
         Some(p) => format!("project: {p}"),
         None => format!("all projects ({})", app.projects.len()),
@@ -93,7 +103,7 @@ fn header_line(app: &App) -> Line<'static> {
             format!(" {scope} "),
             Style::new().add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!("· {total} sessions · ")),
+        Span::raw(format!("· {count} · ")),
         Span::styled(toggle, Style::new().fg(Color::DarkGray)),
     ];
     if !app.filter.is_empty() {
@@ -296,12 +306,19 @@ fn render_card(f: &mut Frame, app: &App, i: usize, selected: bool, r: Rect) {
         .title(Span::styled(
             format!(" {} ", c.name),
             Style::new().add_modifier(Modifier::BOLD),
-        ));
+        ))
+        .title(
+            Line::from(Span::styled(
+                format!(" {} ", c.id),
+                Style::new().fg(Color::DarkGray),
+            ))
+            .right_aligned(),
+        );
     let dim = Style::new().fg(Color::DarkGray);
     let mut lines = vec![
         Line::from(vec![
             Span::styled(format!("● {}", c.status), status_style(c.status)),
-            Span::styled(format!(" · {} · {}", age(c.age), c.id), dim),
+            Span::styled(format!(" · created {} ago", age(c.age)), dim),
         ]),
         Line::from(Span::styled(c.branch.clone(), dim)),
     ];
@@ -414,7 +431,8 @@ mod tests {
         assert_eq!(a1, a2, "a1 and a2 share a row");
         assert_eq!(a3, a1 + CARD_H as usize, "a3 wraps to the next row");
         assert!(row_of(&s, " api ") < a1 && a3 < row_of(&s, " web ") && row_of(&s, " web ") < w1);
-        assert!(s.iter().any(|l| l.contains("● running · 1h · a10")));
+        assert!(s.iter().any(|l| l.contains("● running · created 1h ago")));
+        assert!(s[a1].contains(" a10 "), "id in the card title: {}", s[a1]);
         assert!(s.iter().any(|l| l.contains("preview of a2")));
         assert!(
             s.last().unwrap().contains("C-a b: back here"),
@@ -430,11 +448,24 @@ mod tests {
         app.set_data(vec![], vec!["api".into()], Some("api".into()));
         let s = draw(&mut app, 80, 12);
         assert!(s[0].contains("project: api"));
+        assert!(s[0].contains("0 sessions"));
         assert!(s[0].contains("Tab: all projects"));
         assert!(
             s.iter()
                 .any(|l| l.contains("no sessions — press n to create one"))
         );
+    }
+
+    #[test]
+    fn scoped_header_counts_visible_sessions() {
+        let mut app = App::default();
+        app.set_data(
+            vec![card("api", "a1"), card("api", "a2"), card("web", "w1")],
+            vec!["api".into(), "web".into()],
+            Some("api".into()),
+        );
+        let s = draw(&mut app, 80, 20);
+        assert!(s[0].contains("2 of 3 sessions"), "{}", s[0]);
     }
 
     #[test]

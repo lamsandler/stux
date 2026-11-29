@@ -170,3 +170,61 @@ fn board_x_on_dirty_worktree_needs_force() {
     send(&e, &["F"]);
     wait_until(|| e.ls().is_empty().then_some(()));
 }
+
+#[test]
+fn dead_board_is_respawned_by_stux() {
+    let e = Env::new("exec sleep 60");
+    e.stux_ok(&["new", "alpha", "--no-attach"]);
+    let (w, pane) = board(&e).expect("board");
+    // Replace the board process with one that dies: remain-on-exit keeps a dead pane.
+    e.tmux(&["respawn-pane", "-k", "-t", &pane, "exit 3"]);
+    wait_until(|| {
+        (e.tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"])
+            .trim()
+            == "1")
+            .then_some(())
+    });
+    let _ = e.stux(&[]);
+    let (w2, _) = board(&e).expect("board");
+    assert_eq!(w, w2, "same window, respawned in place");
+    board_shows(&e, &[" alpha "]);
+}
+
+#[test]
+fn board_r_does_not_type_into_exit_menu_shell() {
+    let e = Env::new("exec sleep 60");
+    e.stux_ok(&["new", "alpha", "--no-attach"]);
+    let id = e.wait_for_status("alpha", "running")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let win = e
+        .tmux(&["list-windows", "-a", "-F", "#{@stux_id} #{window_id}"])
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{id} ")).map(String::from))
+        .unwrap();
+    // Pretend claude exited and the user opened the menu's shell.
+    e.tmux(&["set-option", "-w", "-t", &win, "@stux_exited", "1"]);
+    e.tmux(&["set-option", "-w", "-t", &win, "@stux_shell", "1"]);
+    board_shows(&e, &["exited"]);
+    send(&e, &["r"]);
+    board_shows(&e, &["has a shell open"]);
+}
+
+#[test]
+fn short_help_is_short_long_help_has_keys() {
+    let e = Env::new("exec sleep 60");
+    let short = e.stux_ok(&["-h"]);
+    let long = e.stux_ok(&["--help"]);
+    assert!(!short.contains("Board keys"), "{short}");
+    assert!(short.contains("stux --help"));
+    for needle in [
+        "Board keys",
+        "leader = \"C-a\"",
+        "config.toml",
+        "stux new fix-login",
+    ] {
+        assert!(long.contains(needle), "{needle} missing:\n{long}");
+    }
+    assert!(!long.contains("_run") && !long.contains("_board"));
+}
