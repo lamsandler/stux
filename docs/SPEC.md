@@ -228,6 +228,8 @@ stux [<id>]                     # start server + board if needed; attach (or swi
                                 #   the stux server); focus <id> or the board
 stux new [<name>] [--prompt "<text>"] [--base <ref>] [--orchestrator] [--no-attach]
                                 # run in a repo: auto-registers project, creates worktree, starts claude
+stux new [<name>] --resume [<uuid-or-prefix>] [--fork]
+                                # same, but continue an existing conversation there (§7.4)
 stux spawn <name> --task "<text>" [--from <ref>]
                                 # orchestrator-only: child of $STUX_SESSION_ID; base = caller's HEAD
 stux ls [--json]                # sessions with live status
@@ -315,6 +317,29 @@ Flags verified in `claude --help` 2.1.332: `--session-id`, `-n/--name`, `--appen
 | `Notification:permission_prompt`, `Notification:elicitation_dialog`, `PermissionRequest` | input! |
 
 `#{window_activity}` is **not** used as a status signal (an idle Claude TUI keeps advancing it). It feeds only the "last output Ns ago" text.
+
+### 7.4 Adopting an existing conversation (`stux new --resume`)
+
+Use case: continue a conversation that started outside stux (for example in the repo's main checkout) inside a stux session on a new worktree.
+- **Verified (claude 2.1.332):** `--resume <uuid>` works from a different cwd; claude loads the transcript and runs in the new cwd.
+- **Transcripts:** `$CLAUDE_CONFIG_DIR` (default `~/.claude`) `/projects/<encoded cwd>/<uuid>.jsonl`. In the encoded cwd, every non-alphanumeric character becomes `-` (`/Users/x/a.b` → `-Users-x-a-b`).
+
+**Resolving which conversation:**
+- **No value:** the most recently modified transcript in the encoded dir of the repo's main checkout. Both the canonical path and the path as given are tried. stux prints which conversation it picked.
+- **With a value:** a uuid or unique prefix, searched across all project dirs and deduplicated by uuid. No match, or more than one, is an error.
+- **Conflicts:** `--resume` cannot be combined with `--prompt`.
+- **Argument order:** `--resume` takes an optional value, so the session name must come before it: `stux new my-feature --resume`.
+
+**What stux runs:**
+- **Continue (default):**
+  - `claude_session` = the adopted uuid.
+  - The window starts with `_run <id> --resume`, and because the transcript exists, the started check resumes it: `claude --resume <uuid>`.
+  - stux warns that the conversation must not be running anywhere else at the same time.
+- **Fork (`--fork`):**
+  - `claude_session` = a new uuid and `fork_from` = the original.
+  - `_run` launches `claude --resume <orig> --fork-session --session-id <new> --name <project>/<name>`, which leaves the original untouched.
+  - Once the fork's own transcript exists, later resumes are plain `--resume <new>`. Until then a relaunch forks again into the same new id.
+- **Flag check:** `--session-id` with `--resume` and without `--fork-session` is rejected by claude ("also needs --fork-session"), while the three together pass argument validation. This was checked on a throwaway server without sending a prompt. That a fork actually lands under the given id has not been verified with a real conversation, because that would cost tokens.
 
 ---
 

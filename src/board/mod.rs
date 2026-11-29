@@ -123,7 +123,7 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
                 .project(&project)
                 .map(|p| p.repo.clone())
                 .ok_or_else(|| anyhow::anyhow!("unknown project {project}"))?;
-            let (_, w) = new::create_session(ctx, &repo, Some(&name), Some(prompt), None)?;
+            let (_, w) = new::create_session(ctx, &repo, Some(&name), Some(prompt), None, None)?;
             t.run(&["select-window", "-t", &w])?;
         }
         Action::Rm { id, force } => {

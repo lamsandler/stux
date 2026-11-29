@@ -42,6 +42,10 @@ pub struct Session {
     pub parent: Option<String>,
     pub orchestrator: bool,
     pub claude_session: Uuid,
+    /// Adopted with `stux new --resume --fork`: the conversation `claude_session` was forked
+    /// from. Used until the fork's own transcript exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<Uuid>,
     pub worktree: PathBuf,
     pub branch: String,
     pub base: String,
@@ -183,6 +187,7 @@ mod tests {
             parent: None,
             orchestrator: false,
             claude_session: Uuid::new_v4(),
+            fork_from: None,
             worktree: "/w".into(),
             branch: format!("stux/{name}"),
             base: "main".into(),

@@ -13,6 +13,7 @@ const FAKE: &str = r#"#!/bin/sh
 out="$STUX_HOME/argv-$STUX_SESSION_ID"
 for a in "$@"; do printf '%s\0' "$a"; done > "$out.tmp" && mv "$out.tmp" "$out"
 printf '%s' "$PATH" > "$STUX_HOME/path-$STUX_SESSION_ID"
+pwd -P > "$STUX_HOME/cwd-$STUX_SESSION_ID"
 "#;
 
 pub struct Env {

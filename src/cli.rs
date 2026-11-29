@@ -60,13 +60,21 @@ Start Claude on a new git worktree of the repo you're in.
 
 Creates branch stux/<name> and worktree ~/.stux/worktrees/<project>/<name> from the project's
 base branch, opens a tmux window running Claude there, and attaches to it. The repo is
-registered as a project the first time. Taken names get a -2, -3, ... suffix.",
+registered as a project the first time. Taken names get a -2, -3, ... suffix.
+
+With --resume, the session continues an existing Claude conversation (e.g. one you started
+outside stux) in the new worktree instead of starting a fresh one. Without a value it picks the
+most recent conversation recorded for this repo; with a value, the uuid or a unique prefix of it.
+Don't run the same conversation in two places at once: exit the old one first, or use --fork to
+continue a copy and leave the original untouched.",
         after_help = "\
 Examples:
   stux new fix-login --prompt \"fix the login redirect\"
   stux new                       # generated name, e.g. brisk-otter
   stux new spike --base develop  # branch from develop instead of the base branch
-  stux new docs --no-attach      # create it, stay where you are"
+  stux new docs --no-attach      # create it, stay where you are
+  stux new my-feature --resume   # move this repo's latest conversation into a new worktree
+  stux new try-b --resume 3f2a --fork   # continue a copy of conversation 3f2a…"
     )]
     New {
         /// Session name (becomes the branch stux/<name>); generated when omitted.
@@ -77,6 +85,19 @@ Examples:
         /// Ref to branch from (default: the project's base branch).
         #[arg(long)]
         base: Option<String>,
+        /// Continue an existing Claude conversation here: a uuid or unique prefix, or nothing for
+        /// this repo's most recent one.
+        #[arg(
+            long,
+            value_name = "UUID",
+            num_args = 0..=1,
+            default_missing_value = "",
+            conflicts_with = "prompt"
+        )]
+        resume: Option<String>,
+        /// With --resume: continue a copy (new session id); the original stays untouched.
+        #[arg(long, requires = "resume")]
+        fork: bool,
         /// Don't attach to the new session (also implied without a terminal).
         #[arg(long)]
         no_attach: bool,

@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{attach, ensure_session, spawn_window};
 use crate::config::Ctx;
 use crate::state::{self, Project, Session};
-use crate::{git, paths};
+use crate::{claude, git, paths};
 
 /// `stux new`: create a session for the repo containing the current directory.
 pub fn new(
@@ -14,6 +14,9 @@ pub fn new(
     name: Option<String>,
     prompt: Option<String>,
     base: Option<String>,
+    // `Some("")`: `--resume` without a value (latest conversation for this repo).
+    resume: Option<String>,
+    fork: bool,
     no_attach: bool,
 ) -> Result<()> {
     let cwd = std::env::current_dir()?;
@@ -21,7 +24,11 @@ pub fn new(
     let repo = git::main_checkout(&cwd)?
         .canonicalize()
         .context("resolving the repository path")?;
-    let (sess, window) = create_session(ctx, &repo, name.as_deref(), prompt, base)?;
+    let adopt = match resume {
+        None => None,
+        Some(arg) => Some(adopt_conversation(&repo, &cwd, Some(&arg), fork)?),
+    };
+    let (sess, window) = create_session(ctx, &repo, name.as_deref(), prompt, base, adopt)?;
     println!(
         "{}  {}  {}  {}",
         sess.id,
@@ -40,14 +47,52 @@ pub fn new(
     attach::attach_to(&t, Some(&window))
 }
 
+/// An existing Claude conversation to continue in the new session.
+#[derive(Debug, Clone, Copy)]
+pub struct Adopt {
+    pub conversation: Uuid,
+    /// Fork it (new session id) instead of continuing the original.
+    pub fork: bool,
+}
+
+/// Resolve `--resume [<uuid-or-prefix>]` and tell the user what was picked.
+fn adopt_conversation(repo: &Path, cwd: &Path, arg: Option<&str>, fork: bool) -> Result<Adopt> {
+    let base = claude::config_dir().context("can't locate Claude's config dir (set HOME)")?;
+    // Claude records the cwd it ran in; try the canonical repo path and the one we were given.
+    let mut cwds = vec![repo.to_path_buf()];
+    if let Ok(raw) = git::main_checkout(cwd)
+        && raw != repo
+    {
+        cwds.push(raw);
+    }
+    let conversation = claude::resolve_conversation(&base, arg, &cwds)?;
+    if arg.is_none_or(|a| a.trim().is_empty()) {
+        eprintln!(
+            "stux: resuming the latest conversation for {}: {conversation}",
+            repo.display()
+        );
+    }
+    if fork {
+        eprintln!("stux: forking {conversation}; the original conversation stays untouched");
+    } else {
+        eprintln!(
+            "stux: note: {conversation} must not be running anywhere else at the same time; \
+             exit it there first, or use --fork"
+        );
+    }
+    Ok(Adopt { conversation, fork })
+}
+
 /// Create worktree + branch + window for a new session in `repo` (registered if unknown).
-/// Returns the session and its window id. Rolls everything back on failure.
+/// With `adopt`, the session continues (or forks) an existing conversation instead of starting
+/// a new one. Returns the session and its window id. Rolls everything back on failure.
 pub fn create_session(
     ctx: &Ctx,
     repo: &Path,
     name: Option<&str>,
     prompt: Option<String>,
     base: Option<String>,
+    adopt: Option<Adopt>,
 ) -> Result<(Session, String)> {
     let wanted = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => {
@@ -84,7 +129,11 @@ pub fn create_session(
             project: project.name.clone(),
             parent: None,
             orchestrator: false,
-            claude_session: Uuid::new_v4(),
+            claude_session: match adopt {
+                Some(a) if !a.fork => a.conversation,
+                _ => Uuid::new_v4(),
+            },
+            fork_from: adopt.filter(|a| a.fork).map(|a| a.conversation),
             base: base.clone().unwrap_or_else(|| project.base_branch.clone()),
             prompt: prompt.clone(),
             started: false,
@@ -96,7 +145,7 @@ pub fn create_session(
     })?;
 
     // 2. Slow work outside the lock; roll back the reservation on failure.
-    match create(ctx, repo, &sess) {
+    match create(ctx, repo, &sess, adopt.is_some()) {
         Ok(w) => Ok((sess, w)),
         Err(e) => {
             let _ = state::update(&ctx.home, |st| {
@@ -129,13 +178,13 @@ fn register_project(st: &mut state::State, repo: &Path) -> Result<Project> {
 }
 
 /// Create the worktree and the tmux window; returns the window id.
-fn create(ctx: &Ctx, repo: &Path, s: &Session) -> Result<String> {
+fn create(ctx: &Ctx, repo: &Path, s: &Session, resume: bool) -> Result<String> {
     if let Some(parent) = s.worktree.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     git::worktree_add(repo, &s.branch, &s.worktree, &s.base)?;
-    let launched = ensure_session(ctx).and_then(|t| spawn_window(ctx, &t, s, false));
+    let launched = ensure_session(ctx).and_then(|t| spawn_window(ctx, &t, s, resume));
     if launched.is_err() {
         let _ = git::worktree_remove(repo, &s.worktree, true);
         let _ = git::branch_delete_force(repo, &s.branch);

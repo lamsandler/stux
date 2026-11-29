@@ -33,6 +33,20 @@ stux rm fix-login --force                              # ... even if the worktre
 tmux -L stux kill-server                               # stop everything (worktrees and branches stay)
 ```
 
+### Continue an existing conversation in a worktree
+
+Started a Claude conversation outside stux and want to keep going on its own branch? Run this in the repo where that conversation lives:
+
+```sh
+stux new my-feature --resume              # this repo's most recent conversation, continued in a new worktree
+stux new my-feature --resume 3f2a         # a specific one (uuid or unique prefix)
+stux new try-b --resume 3f2a --fork       # continue a copy; the original stays untouched
+```
+
+- Put the name **before** `--resume`, since `--resume` takes an optional value.
+- Without `--fork`, exit the conversation where it is running first, so two Claudes don't write to it at once.
+- `--resume` can't be combined with `--prompt`.
+
 `rm` takes an exact id or name. `stux new` only attaches when it runs in a terminal, and never from inside a stux session.
 
 - **Projects:** the repo you run `stux new` in is registered automatically.

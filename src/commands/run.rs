@@ -58,7 +58,11 @@ fn launch(ctx: &Ctx, id: &str, resume: bool) -> Result<Child> {
     // relaunch fresh with the original prompt under a new uuid.
     let mut s = state::read(&ctx.home)?.session(id)?.clone();
     let started = s.started || claude::transcript_exists(s.claude_session);
-    let resume = if resume && !started {
+    // An adopted fork whose own transcript doesn't exist yet: fork (again) from the original.
+    let fork_from = s.fork_from.filter(|_| resume && !started);
+    let resume = if fork_from.is_some() {
+        true
+    } else if resume && !started {
         eprintln!("stux: session {id} never started → fresh relaunch");
         let new_uuid = Uuid::new_v4();
         state::update(&ctx.home, |st| {
@@ -88,6 +92,7 @@ fn launch(ctx: &Ctx, id: &str, resume: bool) -> Result<Child> {
         uuid: s.claude_session,
         name: &display,
         resume,
+        fork_from,
         append_system_prompt: None,
         allowed_tools: None,
         extra_args: &ctx.cfg.claude_args,
