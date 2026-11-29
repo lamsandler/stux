@@ -155,12 +155,22 @@ copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never 
 
 ### 5.1 Screens
 
-1. **Board** (`stux _board`, in the window tagged `@stux_board`).
-   - Sessions are grouped by project, then by root session: an orchestrator and its children form one row, and parentless workers share a row.
-   - Each card shows name, `orch` badge, branch, live status, `done` badge and "last output Ns ago".
-   - The preview is the visible pane cropped above Claude's input box: everything from the last `────` rule down is dropped. If no rule is found, the top region is shown instead.
-   - Each tick is **one** tmux process: it starts with the window listing used for live status and `@stux_id` lookup, then captures every visible card (`list-windows -a -F … \; capture-pane -p -e -t @1 \; display -p '<<<@1>>>' \; capture-pane …`). The tick is 500 ms. `stux ls` uses the same batched call.
-2. **Focus view**: the session's tmux window. A one-line status bar shows `stux │ <project>/<name> │ <branch> │ C-] ? help`.
+1. **Board** (`stux _board`, in the window tagged `@stux_board`). This is the home screen, and plain `stux` lands here.
+   - **Lifecycle:** the board is the first window of session `stux`. `stux`, `stux new` and every server start recreate it (`new-window -b -t =stux:^`) if it was killed, and respawn it if its process died.
+   - **Layout:** one titled section per project, with cards in a grid (34×8 each, as many per row as fit). Projects without sessions still get a section with a "press n" hint, so `n` works there. When nothing is registered, an empty-state hint points to `stux new`. The view scrolls to keep the selection visible.
+   - **Cards:** name (title), live status (`running` / `trust?` / `exited` / `detached`), age since creation, id, branch, and a 4-line preview. M2 adds the `orch` and `done` badges.
+   - **Scope:** the board shows either one project or all of them. The source of truth is the global tmux option `@stux_scope` (a project name, or empty for all).
+     - `stux` sets it from the cwd: inside a registered repo or one of its worktrees, that project; anywhere else, all projects.
+     - `Tab`/`a` toggles it, between all projects and the selected card's project.
+     - The header always shows the current scope.
+   - **Preview:** the visible pane, cropped above Claude's input box (the upper of the two `────` rules framing it), blank lines dropped, last 4 lines. Without rules, the screen's tail is used. Previews are plain text; there is no ANSI and no `ansi-to-tui`.
+   - **One tmux process per tick** (tick = 1 s, plus right after every action): `list-windows -a -F … ; display -p <m0> ; show-options -gqv @stux_scope ; display -p <m1> ; capture-pane -p -t <pane> ; display -p <m2> ; …`. Markers carry a random nonce. tmux stops at the first failing command (for example a pane that just closed), so partial output is used and missing captures simply show no preview. Captured panes are the ones alive in the previous tick.
+   - **Actions** reuse the CLI code paths:
+     - Open: `open_session`, which spawns `_run <id> --resume` for a detached session.
+     - Resume: `resume_session`, which sends `r` to the exit menu, respawns a dead pane, or opens a detached session.
+     - New: `create_session`, with the repo taken from the project.
+     - Remove: `rm::remove`. The board checks for a dirty worktree first and asks for a second confirmation (`F`) before forcing.
+2. **Focus view**: the session's tmux window. The status bar shows `[stux]`, the window list, and `<leader> b board · <leader> ? help`, using the **configured** leader. Nothing in stux hard-codes the leader: the tmux status line, the leader help popup, the board footer and the board's `?` help all read `leader` from config.
 3. **Spec viewer**: a tmux popup (90%×90%) running the viewer on the **first** file in the session's worktree that matches `spec_globs`. If nothing matches, the popup shows a message.
 
 ### 5.2 Modes
@@ -180,18 +190,18 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 
 | Key | Action |
 |---|---|
-| `h` `j` `k` `l` / arrows | move selection in grid |
+| `h` `j` `k` `l` / arrows | move in the grid. `h`/`l` stay within a row. `j`/`k` cross into the next or previous project section, keeping the column (clamped) |
 | `gg` / `G` | first / last card |
-| `w` / `b` | next / previous row |
-| `Enter` / `i` | focus selected session |
-| `n` | new session in the selected card's repo: popup `-d <repo>` runs `stux new` interactively (name + optional prompt) |
-| `s` | spec viewer for selected session |
-| `p` | toggle full-width preview of selected card |
-| `r` | resume detached/exited session |
-| `x` | kill window (confirm `y`); keeps worktree |
-| `/` | filter by substring; `Esc` clears filter |
-| `?` | help overlay |
-| `q` | detach client |
+| `w` / `b` | next / previous project section (`b` goes to the start of the current section first) |
+| `Enter` / `i` | open the selected session; a detached one is resumed in a new window |
+| `r` | resume / reopen: detached → new window; exited → `r` in its exit menu; dead pane → respawn |
+| `n` | new session in the selected section's project: an inline prompt asks for the name (empty = generated), then an optional prompt |
+| `x` | remove: `y/N`; a dirty worktree is refused, then `F` forces and any other key cancels |
+| `/` , `Esc` | filter by name, branch or id (empty sections are hidden while filtering); `Esc` clears it |
+| `Tab` / `a` | toggle scope: selected project ↔ all projects |
+| `?` | help overlay (any key closes it) |
+| `q` | detach the client |
+| `s`, `p` | (M2) spec viewer, full-width preview |
 
 **Focus view** (after `C-]`)
 
@@ -370,8 +380,7 @@ The reviewer verified that these build together on Rust 1.96 in a scratch crate.
 | `serde` (derive), `serde_json` | 1.0 | state.json |
 | `toml` | 1.2 | config.toml |
 | `anyhow` | 1.0 | errors |
-| `ratatui` | 0.30 | board TUI; use the re-exported `ratatui::crossterm` |
-| `ansi-to-tui` | 9.0 | render `capture-pane -e` in cards |
+| `ratatui` | 0.30 | board TUI; use the re-exported `ratatui::crossterm`. Previews are plain text, so `ansi-to-tui` was dropped in M1. |
 | `uuid` (v4) | 1.29 | `--session-id` |
 | dev: `tempfile` | 3.27 | integration tests |
 
@@ -400,7 +409,7 @@ src/
   board/
     mod.rs         # event loop: crossterm poll + 500 ms tick
     app.rs         # grid model, key → Action (pure)
-    view.rs        # ratatui rendering, preview cropping
+    view.rs        # ratatui rendering (preview cropping lives in live.rs)
 assets/
   orchestrator.md
   worker.md
@@ -415,8 +424,8 @@ The rules are that only `tmux.rs` spawns tmux, and only `claude.rs` builds claud
 | M | Scope | Done when |
 |---|---|---|
 | **M0** | `stux new [name] [--prompt]` (auto-registers repo), `stux` (start/attach), `stux ls`, `stux rm <id> [--force]`; `_run` shim; generated tmux.conf with leader `h`/`l`/`d`/`?` and global `remain-on-exit`; locked state file; trust spike. | `stux new foo --prompt "…"` in a repo → Claude on `stux/foo` in a fresh worktree; a prompt containing `;` and newlines arrives intact; the trust-dialog behaviour on worktrees is known and `ls` shows `trust?` if it appears; `C-] l` cycles windows; `stux rm foo` cleans up. |
-| **M1** Board | `_board` with `@stux_board` window (recreated if killed), grid grouped by project/root, batched cropped previews, `hjkl`/`gg`/`G`/`w`/`b`, `Enter`, `C-] b`, `/`, `?`, `x`. | Navigate 6+ sessions by keyboard only. |
-| **M2** Status & lifecycle | Hooks → `status/<id>`; `input!` / `trust?` highlighting; spec viewer (`s`, `C-] s`, `stux spec`); `n` new from board; `resume`; `kill`; `project ls/rm`; `doctor`; `copy` files. | After `kill-server`, `stux` shows sessions as `detached`, a new session that reuses window id `@1` is never mistaken for an old one, and `r` resumes started conversations (fresh relaunch with prompt for unstarted ones); the board shows working/idle/input correctly; one user-level hook still fires alongside stux's hooks. |
+| **M1** Board ✅ | Plain `stux` lands on the board (`@stux_board`, first window, recreated if killed), scoped to the cwd's project, with `Tab` for all projects. Grid of cards per project section; plain-text cropped previews in one tmux call per tick; `hjkl`/`gg`/`G`/`w`/`b`, `Enter` (also opens detached sessions), `r`, `n`, `x` (+`F` force), `/`, `Tab`, `?`, `q`; `<leader> b` from any session; example-driven `--help` with board and leader keys. | Navigate 6+ sessions by keyboard only; after `kill-server`, opening a detached session from the board resumes it. |
+| **M2** Status & lifecycle | Hooks → `status/<id>`; `input!` highlighting; spec viewer (`s`, `<leader> s`, `stux spec`); `stux resume`; `kill`; `project ls/rm`; `doctor`; `copy` files. | After `kill-server`, `stux` shows sessions as `detached`, a new session that reuses window id `@1` is never mistaken for an old one, and `r` resumes started conversations (fresh relaunch with prompt for unstarted ones); the board shows working/idle/input correctly; one user-level hook still fires alongside stux's hooks. |
 | **M3** Orchestrator v1 | `--orchestrator`, `spawn`, `done`, `wait`, `show`, `peek`; prompt templates; per-role `--allowedTools`; rm/kill guardrail. | An orchestrator splits a toy goal into 2 workers, `stux wait`s for them, and merges both branches. |
 
 ---
@@ -462,6 +471,14 @@ Open question: whether a worktree of an already-trusted repo inherits trust (§8
 - [x] A `;`/newline prompt arrives intact through `_run` → `-- <prompt>` (fake-claude integration test).
 - [ ] Real claude accepts `--` before the prompt with variadic `--allowedTools`. This costs tokens, so it is left for the first manual run.
 - [x] `_run` self-tagging works on test sockets (integration test) and on a manual socket.
+
+**M1**
+- [x] Board window exists after `stux` startup and is the first window; a killed board is recreated (integration tests).
+- [x] Scope follows the cwd: in the repo → `project: <name>`; elsewhere → all projects (integration test).
+- [x] Enter on a detached session reopens it; `n` creates a session with a `;` prompt; `x y` removes; a dirty worktree needs `F` (integration tests driving the board with `send-keys`).
+- [x] Grid layout, hjkl across sections, `gg`/`G`, `w`/`b`, filter, scope toggle and scrolling (ratatui `TestBackend` and pure model tests).
+- [x] `<leader> b` uses `run-shell -C 'select-window -t "#{W:#{?#{@stux_board},#{window_id},}}"'`. Verified on tmux 3.6b; `list-keys` is checked in tests.
+- [ ] Manual: real terminal, real claude. Check that the preview crop is useful on Claude's current UI.
 
 **M2**
 - [ ] Hooks given through `--settings` fire alongside one user-level hook.

@@ -1,0 +1,470 @@
+//! Board rendering: header, project sections with a grid of cards, footer.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+
+use super::app::{App, Mode};
+use crate::live::Live;
+
+pub const CARD_W: u16 = 34;
+pub const CARD_H: u16 = 8;
+/// Preview lines inside a card (height minus borders, status line and branch line).
+pub const PREVIEW_LINES: usize = (CARD_H - 4) as usize;
+const EMPTY_H: u16 = 1;
+
+pub fn cols_for(width: u16) -> usize {
+    (width / CARD_W).max(1) as usize
+}
+
+fn status_style(s: Live) -> Style {
+    match s {
+        Live::Running => Style::new().fg(Color::Green),
+        Live::Trust => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        Live::Exited => Style::new().fg(Color::Red),
+        Live::Detached => Style::new().fg(Color::DarkGray),
+    }
+}
+
+pub fn age(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
+    }
+}
+
+pub fn render(f: &mut Frame, app: &App, leader: &str) {
+    let area = f.area();
+    if area.height < 3 {
+        return;
+    }
+    let header = Rect { height: 1, ..area };
+    let footer = Rect {
+        y: area.bottom() - 1,
+        height: 1,
+        ..area
+    };
+    let body = Rect {
+        y: area.y + 1,
+        height: area.height - 2,
+        ..area
+    };
+    f.render_widget(Paragraph::new(header_line(app)), header);
+    f.render_widget(Paragraph::new(footer_line(app, leader)), footer);
+
+    if app.projects.is_empty() {
+        let hint = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                "No sessions yet.",
+                Style::new().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from("Create one from a git repo:  cd myrepo && stux new fix-login"),
+            Line::from("then come back here with the leader key and b."),
+        ];
+        f.render_widget(Paragraph::new(hint).centered(), body);
+    } else {
+        render_sections(f, app, body);
+    }
+    if app.mode == Mode::Help {
+        render_help(f, area, leader);
+    }
+}
+
+fn header_line(app: &App) -> Line<'static> {
+    let total = app.cards.len();
+    let scope = match &app.scope {
+        Some(p) => format!("project: {p}"),
+        None => format!("all projects ({})", app.projects.len()),
+    };
+    let toggle = if app.scope.is_some() {
+        "Tab: all projects"
+    } else {
+        "Tab: this project"
+    };
+    let mut spans = vec![
+        Span::styled(" stux ", Style::new().add_modifier(Modifier::REVERSED)),
+        Span::styled(
+            format!(" {scope} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("· {total} sessions · ")),
+        Span::styled(toggle, Style::new().fg(Color::DarkGray)),
+    ];
+    if !app.filter.is_empty() {
+        spans.push(Span::styled(
+            format!("  filter: /{}", app.filter),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn footer_line(app: &App, leader: &str) -> Line<'static> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let ask = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    if let Some(m) = &app.message {
+        return Line::from(Span::styled(format!(" {m}"), ask));
+    }
+    match &app.mode {
+        Mode::Filter => Line::from(format!(" /{}▏  (Enter keep · Esc clear)", app.filter)),
+        Mode::NewName { project, name } => Line::from(vec![
+            Span::styled(format!(" new session in {project} — name: "), ask),
+            Span::raw(format!("{name}▏")),
+            Span::styled("  (empty = generated · Enter next · Esc cancel)", dim),
+        ]),
+        Mode::NewPrompt { name, prompt, .. } => Line::from(vec![
+            Span::styled(
+                format!(
+                    " {} — prompt: ",
+                    if name.is_empty() { "<generated>" } else { name }
+                ),
+                ask,
+            ),
+            Span::raw(format!("{prompt}▏")),
+            Span::styled("  (optional · Enter start · Esc cancel)", dim),
+        ]),
+        Mode::ConfirmRm { name, .. } => Line::from(Span::styled(
+            format!(
+                " remove {name}? kills the window and deletes the worktree; the branch is kept [y/N]"
+            ),
+            ask,
+        )),
+        Mode::ConfirmForce { name, .. } => Line::from(Span::styled(
+            format!(
+                " {name} has uncommitted changes — F to force-remove (changes are lost), any other key cancels"
+            ),
+            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )),
+        Mode::Normal | Mode::Help => Line::from(Span::styled(
+            format!(
+                " ⏎ open  n new  x rm  / filter  Tab scope  ? keys  q detach │ {leader} b: back here"
+            ),
+            dim,
+        )),
+    }
+}
+
+/// Vertical layout of the body: section headers and card rows at virtual y positions.
+struct Placed {
+    y: u16,
+    h: u16,
+    kind: Kind,
+}
+
+enum Kind {
+    Header(String, usize),
+    Card {
+        card: usize,
+        col: u16,
+        selected: bool,
+    },
+    Empty,
+}
+
+fn layout(app: &App) -> (Vec<Placed>, u16, u16) {
+    let cols = app.cols.max(1);
+    let (cur_sec, cur_idx) = app.cursor();
+    let mut items = Vec::new();
+    let (mut y, mut sel_top, mut sel_bottom) = (0u16, 0u16, 0u16);
+    for (si, s) in app.sections().iter().enumerate() {
+        let header_y = y;
+        items.push(Placed {
+            y,
+            h: 1,
+            kind: Kind::Header(s.project.clone(), s.cards.len()),
+        });
+        y += 1;
+        if s.cards.is_empty() {
+            items.push(Placed {
+                y,
+                h: EMPTY_H,
+                kind: Kind::Empty,
+            });
+            if si == cur_sec {
+                (sel_top, sel_bottom) = (header_y, y + EMPTY_H);
+            }
+            y += EMPTY_H;
+        }
+        for (ci, &card) in s.cards.iter().enumerate() {
+            let row_y = y + (ci / cols) as u16 * CARD_H;
+            let selected = si == cur_sec && ci == cur_idx;
+            if selected {
+                // Keep the section header visible when the first row is selected.
+                let top = if ci < cols { header_y } else { row_y };
+                (sel_top, sel_bottom) = (top, row_y + CARD_H);
+            }
+            items.push(Placed {
+                y: row_y,
+                h: CARD_H,
+                kind: Kind::Card {
+                    card,
+                    col: (ci % cols) as u16,
+                    selected,
+                },
+            });
+        }
+        y += s.cards.len().div_ceil(cols) as u16 * CARD_H;
+        y += 1; // gap between sections
+    }
+    (items, sel_top, sel_bottom)
+}
+
+fn render_sections(f: &mut Frame, app: &App, body: Rect) {
+    let (items, sel_top, sel_bottom) = layout(app);
+    // Scroll just enough to keep the selection in view.
+    let offset = sel_bottom.saturating_sub(body.height).min(sel_top);
+    for it in items {
+        if it.y < offset || it.y + it.h - offset > body.height {
+            continue;
+        }
+        let y = body.y + it.y - offset;
+        match it.kind {
+            Kind::Header(project, n) => {
+                let r = Rect {
+                    y,
+                    height: 1,
+                    ..body
+                };
+                let title = Line::from(vec![
+                    Span::styled(
+                        format!(" {project} "),
+                        Style::new().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(format!("({n}) "), Style::new().fg(Color::DarkGray)),
+                ]);
+                f.render_widget(
+                    Block::new()
+                        .borders(Borders::TOP)
+                        .border_style(Style::new().fg(Color::DarkGray))
+                        .title(title),
+                    r,
+                );
+            }
+            Kind::Empty => {
+                let r = Rect {
+                    y,
+                    height: EMPTY_H,
+                    ..body
+                };
+                f.render_widget(
+                    Paragraph::new("  no sessions — press n to create one")
+                        .style(Style::new().fg(Color::DarkGray)),
+                    r,
+                );
+            }
+            Kind::Card {
+                card,
+                col,
+                selected,
+            } => {
+                let x = body.x + col * CARD_W;
+                if x + CARD_W > body.right() {
+                    continue;
+                }
+                let r = Rect {
+                    x,
+                    y,
+                    width: CARD_W,
+                    height: CARD_H,
+                };
+                render_card(f, app, card, selected, r);
+            }
+        }
+    }
+}
+
+fn render_card(f: &mut Frame, app: &App, i: usize, selected: bool, r: Rect) {
+    let c = &app.cards[i];
+    let border = if selected {
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().fg(Color::DarkGray)
+    };
+    let block = Block::bordered()
+        .border_type(if selected {
+            BorderType::Thick
+        } else {
+            BorderType::Rounded
+        })
+        .border_style(border)
+        .title(Span::styled(
+            format!(" {} ", c.name),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+    let dim = Style::new().fg(Color::DarkGray);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(format!("● {}", c.status), status_style(c.status)),
+            Span::styled(format!(" · {} · {}", age(c.age), c.id), dim),
+        ]),
+        Line::from(Span::styled(c.branch.clone(), dim)),
+    ];
+    lines.extend(c.preview.iter().map(|l| Line::from(l.clone())));
+    f.render_widget(Paragraph::new(lines).block(block), r);
+}
+
+fn render_help(f: &mut Frame, area: Rect, leader: &str) {
+    let text = [
+        "Board".to_string(),
+        "  h j k l / arrows   move".into(),
+        "  gg / G             first / last".into(),
+        "  w / b              next / previous project".into(),
+        "  Enter / i          open session (detached: resume)".into(),
+        "  r                  resume / reopen".into(),
+        "  n                  new session in this project".into(),
+        "  x                  remove session (asks first)".into(),
+        "  /  Esc             filter / clear filter".into(),
+        "  Tab / a            this project <-> all projects".into(),
+        "  q                  detach (sessions keep running)".into(),
+        String::new(),
+        format!("Inside a session press {leader}, then:"),
+        "  b                  back to this board".into(),
+        "  h / l              previous / next window".into(),
+        "  [                  scroll (vi keys)".into(),
+        "  d                  detach".into(),
+        "  ?                  help".into(),
+        String::new(),
+        "any key closes this help".into(),
+    ];
+    let w = 56.min(area.width);
+    let h = (text.len() as u16 + 2).min(area.height);
+    let r = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, r);
+    let lines: Vec<Line> = text.into_iter().map(Line::from).collect();
+    f.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" stux keys ")),
+        r,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::app::{App, Card};
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn card(project: &str, name: &str) -> Card {
+        Card {
+            id: format!("{name}0"),
+            name: name.into(),
+            project: project.into(),
+            branch: format!("stux/{name}"),
+            status: if name == "t" {
+                Live::Trust
+            } else {
+                Live::Running
+            },
+            age: 3700,
+            preview: vec![format!("preview of {name}")],
+        }
+    }
+
+    fn draw(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        app.cols = cols_for(w);
+        term.draw(|f| render(f, app, "C-a")).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn row_of(lines: &[String], needle: &str) -> usize {
+        lines
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} not on screen:\n{}", lines.join("\n")))
+    }
+
+    #[test]
+    fn grid_groups_by_project() {
+        let mut app = App::default();
+        app.set_data(
+            vec![
+                card("api", "a1"),
+                card("api", "a2"),
+                card("api", "a3"),
+                card("web", "w1"),
+            ],
+            vec!["api".into(), "web".into()],
+            None,
+        );
+        // 80 columns → 2 cards per row.
+        let s = draw(&mut app, 80, 40);
+        assert!(s[0].contains("all projects (2)"), "{}", s[0]);
+        assert!(s[0].contains("4 sessions"));
+        let (a1, a2, a3, w1) = (
+            row_of(&s, " a1 "),
+            row_of(&s, " a2 "),
+            row_of(&s, " a3 "),
+            row_of(&s, " w1 "),
+        );
+        assert_eq!(a1, a2, "a1 and a2 share a row");
+        assert_eq!(a3, a1 + CARD_H as usize, "a3 wraps to the next row");
+        assert!(row_of(&s, " api ") < a1 && a3 < row_of(&s, " web ") && row_of(&s, " web ") < w1);
+        assert!(s.iter().any(|l| l.contains("● running · 1h · a10")));
+        assert!(s.iter().any(|l| l.contains("preview of a2")));
+        assert!(
+            s.last().unwrap().contains("C-a b: back here"),
+            "footer shows the configured leader"
+        );
+        // Selected card is drawn with a thick border.
+        assert!(s[a1].starts_with("┏"), "{}", s[a1]);
+    }
+
+    #[test]
+    fn scoped_header_and_empty_project() {
+        let mut app = App::default();
+        app.set_data(vec![], vec!["api".into()], Some("api".into()));
+        let s = draw(&mut app, 80, 12);
+        assert!(s[0].contains("project: api"));
+        assert!(s[0].contains("Tab: all projects"));
+        assert!(
+            s.iter()
+                .any(|l| l.contains("no sessions — press n to create one"))
+        );
+    }
+
+    #[test]
+    fn empty_state_hint() {
+        let mut app = App::default();
+        let s = draw(&mut app, 80, 12);
+        assert!(s.iter().any(|l| l.contains("No sessions yet.")));
+        assert!(s.iter().any(|l| l.contains("stux new")));
+    }
+
+    #[test]
+    fn scrolls_to_keep_selection_visible() {
+        let mut app = App::default();
+        let cards = (0..8).map(|i| card("api", &format!("c{i}"))).collect();
+        app.set_data(cards, vec!["api".into()], None);
+        app.cols = 1;
+        // Move to the last card with G, then render in a short terminal.
+        app.on_key(ratatui::crossterm::event::KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Char('G'),
+        ));
+        let s = draw(&mut app, 40, 20);
+        row_of(&s, " c7 ");
+        assert!(!s.iter().any(|l| l.contains(" c0 ")));
+    }
+
+    #[test]
+    fn help_overlay_uses_leader() {
+        let mut app = App::default();
+        app.mode = Mode::Help;
+        let s = draw(&mut app, 80, 30);
+        row_of(&s, "Inside a session press C-a");
+    }
+}

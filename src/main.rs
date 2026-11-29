@@ -1,3 +1,4 @@
+mod board;
 mod claude;
 mod cli;
 mod commands;

@@ -3,12 +3,12 @@ use std::io::IsTerminal;
 use std::path::Path;
 use uuid::Uuid;
 
-use super::{attach, ensure_session};
+use super::{attach, ensure_session, spawn_window};
 use crate::config::Ctx;
 use crate::state::{self, Project, Session};
-use crate::tmux::SESSION;
 use crate::{git, paths};
 
+/// `stux new`: create a session for the repo containing the current directory.
 pub fn new(
     ctx: &Ctx,
     name: Option<String>,
@@ -21,9 +21,37 @@ pub fn new(
     let repo = git::main_checkout(&cwd)?
         .canonicalize()
         .context("resolving the repository path")?;
-    let wanted = match name {
+    let (sess, window) = create_session(ctx, &repo, name.as_deref(), prompt, base)?;
+    println!(
+        "{}  {}  {}  {}",
+        sess.id,
+        sess.name,
+        sess.branch,
+        sess.worktree.display()
+    );
+    // Never turn "created" into "failed": attach only when a human can see it.
+    // From inside a stux session (e.g. Claude's Bash tool) don't move the user's view.
+    let t = super::outer_tmux(ctx);
+    let in_session = std::env::var_os("STUX_SESSION_ID").is_some();
+    let can_attach = std::io::stdin().is_terminal() || attach::inside_this_server(&t);
+    if no_attach || in_session || !can_attach {
+        return Ok(());
+    }
+    attach::attach_to(&t, Some(&window))
+}
+
+/// Create worktree + branch + window for a new session in `repo` (registered if unknown).
+/// Returns the session and its window id. Rolls everything back on failure.
+pub fn create_session(
+    ctx: &Ctx,
+    repo: &Path,
+    name: Option<&str>,
+    prompt: Option<String>,
+    base: Option<String>,
+) -> Result<(Session, String)> {
+    let wanted = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => {
-            let s = paths::slugify(&n);
+            let s = paths::slugify(n);
             if s.is_empty() {
                 bail!("'{n}' has no usable characters for a session name ([a-z0-9-])");
             }
@@ -31,17 +59,18 @@ pub fn new(
         }
         None => paths::generated_name(),
     };
+    let prompt = prompt.filter(|p| !p.trim().is_empty());
     let root = ctx.worktree_root();
 
     // 1. Reserve project, name, branch and id under the lock (fast git checks only).
     let sess = state::update(&ctx.home, |st| {
-        let project = register_project(st, &repo)?;
+        let project = register_project(st, repo)?;
         let wt_dir = root.join(&project.name);
         let name = paths::unique_name(&wanted, |n| {
             st.sessions
                 .iter()
                 .any(|s| s.project == project.name && s.name == n)
-                || git::branch_exists(&repo, &format!("stux/{n}"))
+                || git::branch_exists(repo, &format!("stux/{n}"))
                 || wt_dir.join(n).exists()
         });
         let id = paths::unique_name(&paths::short_id(), |i| {
@@ -67,33 +96,16 @@ pub fn new(
     })?;
 
     // 2. Slow work outside the lock; roll back the reservation on failure.
-    let window = match create(ctx, &repo, &sess) {
-        Ok(w) => w,
+    match create(ctx, repo, &sess) {
+        Ok(w) => Ok((sess, w)),
         Err(e) => {
             let _ = state::update(&ctx.home, |st| {
                 st.sessions.retain(|s| s.id != sess.id);
                 Ok(())
             });
-            return Err(e);
+            Err(e)
         }
-    };
-
-    println!(
-        "{}  {}  {}  {}",
-        sess.id,
-        sess.name,
-        sess.branch,
-        sess.worktree.display()
-    );
-    // Never turn "created" into "failed": attach only when a human can see it.
-    // From inside a stux session (e.g. Claude's Bash tool) don't move the user's view.
-    let t = super::outer_tmux(ctx);
-    let in_session = std::env::var_os("STUX_SESSION_ID").is_some();
-    let can_attach = std::io::stdin().is_terminal() || attach::inside_this_server(&t);
-    if no_attach || in_session || !can_attach {
-        return Ok(());
     }
-    attach::attach_to(&t, Some(&window))
 }
 
 /// Register `repo` if unknown; returns its project.
@@ -123,32 +135,7 @@ fn create(ctx: &Ctx, repo: &Path, s: &Session) -> Result<String> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     git::worktree_add(repo, &s.branch, &s.worktree, &s.base)?;
-    let launched = (|| -> Result<String> {
-        let t = ensure_session(ctx)?;
-        let exe = std::env::current_exe().context("locating the stux binary")?;
-        let out = t.run(&[
-            "new-window",
-            "-d",
-            "-P",
-            "-F",
-            "#{window_id}",
-            "-t",
-            &format!("={SESSION}:"),
-            "-n",
-            &s.name,
-            "-c",
-            &s.worktree.to_string_lossy(),
-            "-e",
-            &format!("STUX_SESSION_ID={}", s.id),
-            "-e",
-            &format!("STUX_HOME={}", ctx.home.display()),
-            // tmux only ever sees ids: user text never reaches its command parser (SPEC §7.1).
-            &exe.to_string_lossy(),
-            "_run",
-            &s.id,
-        ])?;
-        Ok(out.trim().to_string())
-    })();
+    let launched = ensure_session(ctx).and_then(|t| spawn_window(ctx, &t, s, false));
     if launched.is_err() {
         let _ = git::worktree_remove(repo, &s.worktree, true);
         let _ = git::branch_delete_force(repo, &s.branch);

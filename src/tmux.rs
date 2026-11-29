@@ -1,6 +1,7 @@
 //! The only module that spawns tmux.
 
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -78,21 +79,86 @@ pub struct Window {
 
 const SEP: &str = "\u{1f}";
 
-/// All tagged windows on the server (empty when no server is running).
-pub fn list_windows(t: &Tmux) -> Result<Vec<Window>> {
-    if !t.has_session() {
-        return Ok(Vec::new());
-    }
-    let fmt = [
+fn window_format() -> String {
+    [
         "#{window_id}",
         "#{@stux_id}",
         "#{pane_id}",
         "#{pane_dead}",
         "#{@stux_exited}",
     ]
-    .join(SEP);
-    let out = t.run(&["list-windows", "-a", "-F", &fmt])?;
+    .join(SEP)
+}
+
+/// All tagged windows on the server (empty when no server is running).
+pub fn list_windows(t: &Tmux) -> Result<Vec<Window>> {
+    if !t.has_session() {
+        return Ok(Vec::new());
+    }
+    let out = t.run(&["list-windows", "-a", "-F", &window_format()])?;
     Ok(parse_windows(&out))
+}
+
+/// Everything the board needs for one tick, from a single tmux process.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    pub windows: Vec<Window>,
+    /// Value of the global `@stux_scope` option ("" = all projects).
+    pub scope: String,
+    /// Visible text by pane id. Panes that vanished since the last tick are simply missing.
+    pub captures: HashMap<String, String>,
+}
+
+/// `list-windows ; show-options @stux_scope ; capture-pane <p> ; ...` in one process.
+/// tmux stops at the first failing command (e.g. a pane that just disappeared), so each part is
+/// delimited by a marker and partial output is still used.
+pub fn snapshot(t: &Tmux, panes: &[String]) -> Snapshot {
+    let nonce = crate::paths::short_id();
+    let marker = |i: usize| format!("<<<stux-snap-{nonce}-{i}>>>");
+    let mut args: Vec<String> = vec![
+        "list-windows".into(),
+        "-a".into(),
+        "-F".into(),
+        window_format(),
+    ];
+    let push = |args: &mut Vec<String>, cmd: &[&str], i: usize| {
+        args.push(";".into());
+        args.extend(cmd.iter().map(|s| s.to_string()));
+        args.extend([";".into(), "display-message".into(), "-p".into(), marker(i)]);
+    };
+    // Marker 0 ends the window list; marker 1 ends the scope; marker 2+i ends capture i.
+    args.extend([";".into(), "display-message".into(), "-p".into(), marker(0)]);
+    push(&mut args, &["show-options", "-gqv", "@stux_scope"], 1);
+    for (i, p) in panes.iter().enumerate() {
+        push(&mut args, &["capture-pane", "-p", "-t", p], i + 2);
+    }
+    let Ok(out) = t.command().args(&args).output() else {
+        return Snapshot::default();
+    };
+    let out = String::from_utf8_lossy(&out.stdout);
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in out.lines() {
+        if line == marker(parts.len()) {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    let mut snap = Snapshot::default();
+    if let Some(w) = parts.first() {
+        snap.windows = parse_windows(w);
+    }
+    if let Some(s) = parts.get(1) {
+        snap.scope = s.trim().to_string();
+    }
+    for (i, p) in panes.iter().enumerate() {
+        if let Some(c) = parts.get(i + 2) {
+            snap.captures.insert(p.clone(), c.clone());
+        }
+    }
+    snap
 }
 
 fn parse_windows(out: &str) -> Vec<Window> {

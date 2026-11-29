@@ -2,29 +2,22 @@ use anyhow::{Context, Result, bail};
 use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 
-use super::ensure_session;
+use super::{ensure_board, ensure_session, open_session, project_for_cwd, set_scope};
 use crate::config::Ctx;
 use crate::tmux::{SESSION, Tmux};
-use crate::{live, state};
 
-/// `stux [<id>]`: start the server if needed, then attach (or switch-client when already inside it).
+/// `stux [<id>]`: start the server if needed, then attach (or switch-client when already
+/// inside it) on the board — scoped to the current project — or on session `<id>`.
 pub fn attach(ctx: &Ctx, id: Option<&str>) -> Result<()> {
     let t = ensure_session(ctx)?;
     let window = match id {
-        Some(q) => Some(window_of(ctx, &t, q)?),
-        None => None,
+        Some(q) => open_session(ctx, &t, q)?,
+        None => {
+            set_scope(&t, project_for_cwd(ctx).as_deref())?;
+            ensure_board(ctx, &t)?
+        }
     };
-    attach_to(&t, window.as_deref())
-}
-
-/// Window currently showing session `q` (looked up by `@stux_id`, never by a stored window id).
-pub fn window_of(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
-    let st = state::read(&ctx.home)?;
-    let s = st.resolve(q)?;
-    match live::windows_by_id(t)?.remove(&s.id) {
-        Some(w) => Ok(w.window_id),
-        None => bail!("session {} ({}) has no window (detached)", s.id, s.name),
-    }
+    attach_to(&t, Some(&window))
 }
 
 pub fn attach_to(t: &Tmux, window: Option<&str>) -> Result<()> {
@@ -37,7 +30,9 @@ pub fn attach_to(t: &Tmux, window: Option<&str>) -> Result<()> {
         return Ok(());
     }
     if !std::io::stdin().is_terminal() {
-        bail!("not attaching: stdin is not a terminal");
+        bail!(
+            "not attaching: stdin is not a terminal (the server is running; run `stux` in a terminal)"
+        );
     }
     // Attaching from another tmux server works once $TMUX is cleared.
     let err = t

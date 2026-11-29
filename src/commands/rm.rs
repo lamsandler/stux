@@ -2,10 +2,25 @@ use anyhow::{Result, bail};
 
 use super::outer_tmux;
 use crate::config::Ctx;
+use crate::state::Session;
 use crate::{git, live, state};
 
-/// Kill the session's window and remove its worktree. The branch is kept.
+/// `stux rm`: kill the session's window and remove its worktree. The branch is kept.
 pub fn rm(ctx: &Ctx, q: &str, force: bool) -> Result<()> {
+    let s = remove(ctx, q, force)?;
+    println!("removed {} ({}); branch {} kept", s.id, s.name, s.branch);
+    Ok(())
+}
+
+/// Does session `q` (exact id or name) have uncommitted changes in its worktree?
+pub fn is_dirty(ctx: &Ctx, q: &str) -> Result<bool> {
+    let st = state::read(&ctx.home)?;
+    let s = st.resolve_exact(q)?;
+    Ok(s.worktree.exists() && git::is_dirty(&s.worktree)?)
+}
+
+/// Remove session `q` (exact id or name). Refuses a dirty worktree unless `force`.
+pub fn remove(ctx: &Ctx, q: &str, force: bool) -> Result<Session> {
     let st = state::read(&ctx.home)?;
     let s = st.resolve_exact(q)?.clone();
     let repo = match st.project(&s.project) {
@@ -34,6 +49,5 @@ pub fn rm(ctx: &Ctx, q: &str, force: bool) -> Result<()> {
         st.sessions.retain(|x| x.id != s.id);
         Ok(())
     })?;
-    println!("removed {} ({}); branch {} kept", s.id, s.name, s.branch);
-    Ok(())
+    Ok(s)
 }

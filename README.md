@@ -5,10 +5,10 @@ Run many Claude Code sessions side by side, each on its own git worktree, inside
 ```sh
 cargo install --git <repo-url> stux     # or, from a clone: cargo install --path .
 cd myrepo && stux new fix-login --prompt "fix the login redirect"
-stux ls
+stux            # the board: every session, grouped by project
 ```
 
-Status: **M0**. Commands: `new`, `ls`, `rm` and plain `stux`. The board, spec viewer and orchestrator are planned; see [docs/SPEC.md](docs/SPEC.md).
+Status: **M1**. You get the board plus `new`, `ls` and `rm`. The spec viewer, status hooks and orchestrator are planned; see [docs/SPEC.md](docs/SPEC.md).
 
 ## Requirements
 
@@ -26,7 +26,8 @@ stux new                                               # another session with a 
 stux new docs --no-attach                              # create without switching to it
 stux ls                                                # ID  NAME  PROJECT  BRANCH  STATUS
 stux ls --json                                         # same, machine-readable
-stux                                                   # attach (or `stux <id>` to jump to one session)
+stux                                                   # open the board (scoped to this repo's project)
+stux a3f9                                              # jump straight into one session (id or name prefix)
 stux rm fix-login                                      # kill the window + remove the worktree (branch is kept)
 stux rm fix-login --force                              # ... even if the worktree has uncommitted changes
 tmux -L stux kill-server                               # stop everything (worktrees and branches stay)
@@ -39,13 +40,34 @@ tmux -L stux kill-server                               # stop everything (worktr
 - **Statuses** in `stux ls`: `running`, `exited`, `detached` (no window), `trust?`.
 - **Workspace trust:** Claude asks you to trust every new worktree (`ls` shows `trust?`). Attach and choose **Yes, I trust this folder**; the default, *No, exit*, quits Claude, and stux never answers for you.
 
-## Keys
+## The board
+
+Plain `stux` opens the **board**, your home screen. It shows every session as a card with its branch, status, age and the last lines of Claude's output, grouped by project.
+- **Scope:** inside a repo (or one of its worktrees) the board starts scoped to that project; anywhere else it shows all projects. `Tab` switches between the two, and the header always says which one you're in.
+- **Lifecycle:** the board is always the first window. If you kill it, the next `stux` brings it back.
+
+| Key | Action |
+|---|---|
+| `h` `j` `k` `l` / arrows | move |
+| `gg` / `G` | first / last session |
+| `w` / `b` | next / previous project |
+| `Enter` / `i` | open the session; detached sessions (e.g. after a reboot) are resumed |
+| `r` | resume or reopen a detached or exited session |
+| `n` | new session in the selected project (asks for a name and an optional prompt) |
+| `x` | remove the session (asks `y/N`; a dirty worktree asks again, `F` forces) |
+| `/` , `Esc` | filter, clear the filter |
+| `Tab` / `a` | this project / all projects |
+| `?` | help |
+| `q` | detach (everything keeps running) |
+
+## Keys inside a session
 
 stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untouched. Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-]`) and then:
 
 | Key | Action |
 |---|---|
-| `h` / `l` | previous / next session |
+| `b` | back to the board |
+| `h` / `l` | previous / next window |
 | `[` | scroll / copy mode (vi keys) |
 | `d` | detach (sessions keep running) |
 | `?` | help |
