@@ -258,7 +258,8 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `z` | both panes side by side ⇄ one zoomed |
 | `p` | parent orchestrator (if any; M3, moved from `o`) |
 | `s` | spec viewer for this worktree |
-| `[` | scroll / copy mode |
+| `[` | copy mode: vim motions and search; `v`/`V`/`C-v` select, `y` yanks to the clipboard (`copy-command`: pbcopy, wl-copy, xclip or xsel, whichever is on PATH) |
+| `]` | paste the last yank (`paste-buffer -p`) |
 | `x` | kill this window (`confirm-before`) |
 | `d` | detach |
 | `?` | help popup |

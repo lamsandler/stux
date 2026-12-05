@@ -11,7 +11,9 @@ const HELP: &[&str] = &[
     "  c   this session's Claude (starts it)",
     "  o   toggle shell <-> Claude",
     "  z   both side by side <-> one",
-    "  [   scroll / copy mode (vi keys)",
+    "  [   copy mode: vim motions, / search,",
+    "      v V C-v select, y yank (clipboard), q quit",
+    "  ]   paste the last yank",
     "  d   detach (sessions keep running)",
     "  ?   this help",
     "  <leader> twice: send the leader key",
@@ -19,9 +21,25 @@ const HELP: &[&str] = &[
     "press Enter to close",
 ];
 
+/// A command that puts stdin on the system clipboard, if one is installed.
+pub fn clipboard_command() -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let has = |bin: &str| std::env::split_paths(&path).any(|d| d.join(bin).is_file());
+    [
+        ("pbcopy", "pbcopy"),
+        ("wl-copy", "wl-copy"),
+        ("xclip", "xclip -selection clipboard -in"),
+        ("xsel", "xsel --clipboard --input"),
+    ]
+    .into_iter()
+    .find(|(bin, _)| has(bin))
+    .map(|(_, cmd)| cmd.to_string())
+}
+
 /// `exe`: absolute path of the stux binary, for the `window-unlinked` hook that re-groups the
-/// tabs when a window closes on its own.
-pub fn render(leader: &str, exe: &str) -> String {
+/// tabs when a window closes on its own. `clipboard`: where copy mode's `y` sends the yank
+/// (always also kept as a tmux buffer, and sent to the terminal via OSC 52 when it allows).
+pub fn render(leader: &str, exe: &str, clipboard: Option<&str>) -> String {
     // Quotes in the path would break the hook's quoting; skip the hook then (tabs are still
     // re-grouped by every stux command).
     let safe = !exe.contains(['\'', '"', '\\']);
@@ -41,6 +59,11 @@ pub fn render(leader: &str, exe: &str) -> String {
         })
         .collect();
     let focus = focus.join("\n");
+    // Only fixed commands from `clipboard_command` (or tests) end up here: no quotes inside.
+    let copy_command = match clipboard {
+        Some(c) if !c.contains(['\'', '"', '\\']) => format!("set -s copy-command '{c}'"),
+        _ => String::new(),
+    };
     // printf '%s\n' 'line' 'line' ... ; lines contain no single quotes.
     let lines: Vec<String> = HELP.iter().map(|l| format!("'{l}'")).collect();
     let help_cmd = format!("printf '%s\\n' {}; read _", lines.join(" "));
@@ -78,6 +101,17 @@ bind -T stux l run-shell -C 'select-window -t :+#{{?#{{@stux_count}},#{{@stux_co
 bind -T stux z resize-pane -Z \; set -gu @stux_count
 bind -T stux d detach-client
 bind -T stux [ copy-mode
+bind -T stux ] paste-buffer -p
+
+# Copy mode is vim's visual mode: motions, counts, / ? n N search; v / V / C-v select by
+# character / line / block; y (or Enter) yanks and leaves, Y yanks the line.
+{copy_command}
+bind -T copy-mode-vi v send -X begin-selection
+bind -T copy-mode-vi V send -X select-line
+bind -T copy-mode-vi C-v send -X rectangle-toggle
+bind -T copy-mode-vi y send -X copy-pipe-and-cancel
+bind -T copy-mode-vi Enter send -X copy-pipe-and-cancel
+bind -T copy-mode-vi Y send -X select-line \; send -X copy-pipe-and-cancel
 bind -T stux ? display-popup -w {help_w} -h {help_h} -E "{help_cmd}"
 
 # Status line: dark bar with light text (contrast ≥ 4.5:1 everywhere), independent of the
@@ -107,18 +141,18 @@ mod tests {
 
     #[test]
     fn layout_hook_and_group_labels() {
-        let c = render("C-a", "/x/stux");
+        let c = render("C-a", "/x/stux", None);
         assert!(c.contains(
             "set-hook -g window-unlinked \"run-shell -b '/x/stux _layout >/dev/null 2>&1'\""
         ));
         assert!(c.contains("│ #[fg=colour180]#{@stux_group}:"));
         assert!(c.contains("status-style 'bg=colour235,fg=colour252'"));
-        assert!(!render("C-a", "/x/it's/stux").contains("set-hook"));
+        assert!(!render("C-a", "/x/it's/stux", None).contains("set-hook"));
     }
 
     #[test]
     fn board_key_revives_dead_board_and_help_fits() {
-        let c = render("C-a", "/bin/stux");
+        let c = render("C-a", "/bin/stux", Some("pbcopy"));
         assert!(c.contains("respawn-pane -k -t #{window_id}"), "{c}");
         let longest = HELP.iter().map(|l| l.chars().count()).max().unwrap();
         assert!(c.contains(&format!("-w {} -h {}", longest + 4, HELP.len() + 3)));
@@ -126,8 +160,16 @@ mod tests {
 
     #[test]
     fn conf_has_leader_table_and_remain_on_exit() {
-        let c = render("C-a", "/bin/stux");
+        let c = render("C-a", "/bin/stux", Some("pbcopy"));
         assert!(c.contains("set -g remain-on-exit on"));
+        assert!(c.contains("set -s copy-command 'pbcopy'"));
+        for k in [
+            "v send -X begin-selection",
+            "y send -X copy-pipe-and-cancel",
+        ] {
+            assert!(c.contains(&format!("bind -T copy-mode-vi {k}")), "{k}");
+        }
+        assert!(!render("C-a", "/bin/stux", Some("x'; rm")).contains("copy-command"));
         assert!(c.contains("bind -n C-a set -gu @stux_count \\; switch-client -T stux"));
         for k in [
             "b run-shell",
@@ -138,6 +180,7 @@ mod tests {
             "t run-shell -b \"'/bin/stux' _focus shell '#{pane_id}'\"",
             "o run-shell -b \"'/bin/stux' _focus other '#{pane_id}'\"",
             "z resize-pane -Z",
+            "] paste-buffer -p",
             "d detach-client",
             "? display-popup",
         ] {

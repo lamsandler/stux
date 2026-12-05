@@ -126,10 +126,24 @@ Inside a session every key goes to the shell or Claude, including `Esc`. To run 
 | `z` | both side by side ⇄ one at a time |
 | `b` | back to the board |
 | `h` / `l` | previous / next window; a count first jumps further: `3 l` = three tabs right (wraps) |
-| `[` | scroll / copy mode (vi keys) |
+| `[` | copy mode: move around the screen and scrollback with vim keys and yank text (below) |
+| `]` | paste the last yank |
 | `d` | detach (sessions keep running) |
 | `?` | help |
 | `C-]` | send a literal `C-]` |
+
+**Copy mode** (`<leader> [`) works like vim's normal and visual modes on the screen and its scrollback:
+
+| Key | Action |
+|---|---|
+| `h j k l`, `w b e`, `0 $`, `gg G`, `C-u C-d`, `f`/`t`, counts | move |
+| `/` `?` `n` `N` | search |
+| `v` / `V` / `C-v` | select characters / lines / a block |
+| `y` (or `Enter`) | yank the selection and leave copy mode |
+| `Y` | yank the current line |
+| `q` / `Esc` | leave / clear the selection |
+
+A yank goes to the system clipboard (`pbcopy` on macOS; `wl-copy`, `xclip` or `xsel` on Linux) and is kept for `<leader> ]`.
 
 `C-]` is the default because Claude doesn't use it and macOS doesn't take it (`C-Space` switches input sources on macOS). If it's awkward on your keyboard layout, set `leader` in the config; `C-a` is a common choice. With `C-a`, Claude's own start-of-line key is shadowed; press `C-a C-a` to send it. `C-[` (Escape) is rejected because Claude needs Escape.
 

@@ -12,6 +12,9 @@ Requests not yet scheduled into a milestone. Move an item to "Done" (with its co
 
 ## Done
 
+- Vim copy mode (2026-12-05): `<leader> [` then `v`/`V`/`C-v` select, `y` yanks to the system
+  clipboard, `<leader> ]` pastes.
+
 - Terminal mode (2026-12-05). A session window holds up to two panes, `claude` and `shell`
   (pane option `@stux_role`), with one zoomed at a time. `@stux_id` stays on the window.
   - Keys: `<leader> t` shell, `c` claude, `o` toggle, `z` side by side.

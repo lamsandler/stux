@@ -88,8 +88,15 @@ fn exe() -> Result<String> {
 pub fn ensure_session(ctx: &Ctx, initial: &crate::board::View) -> Result<Tmux> {
     std::fs::create_dir_all(&ctx.home)?;
     let conf = ctx.home.join("tmux.conf");
-    std::fs::write(&conf, tmux_conf::render(&ctx.cfg.leader, &exe()?))
-        .with_context(|| format!("writing {}", conf.display()))?;
+    std::fs::write(
+        &conf,
+        tmux_conf::render(
+            &ctx.cfg.leader,
+            &exe()?,
+            tmux_conf::clipboard_command().as_deref(),
+        ),
+    )
+    .with_context(|| format!("writing {}", conf.display()))?;
     let t = outer_tmux(ctx);
     let fresh = !t.has_session();
     if !fresh {
