@@ -43,18 +43,26 @@ pub fn render(f: &mut Frame, app: &App, leader: &str) {
         return;
     }
     let header = Rect { height: 1, ..area };
+    // The footer wraps (a long prompt or path grows upwards, like Claude Code's input box), up to
+    // a third of the screen; past that the last rows stay visible, so the cursor never scrolls off.
+    let mut rows = wrap_line(footer_line(app, leader), area.width);
+    let max_rows = (area.height / 3).max(1) as usize;
+    if rows.len() > max_rows {
+        rows.drain(..rows.len() - max_rows);
+    }
+    let footer_h = rows.len() as u16;
     let footer = Rect {
-        y: area.bottom() - 1,
-        height: 1,
+        y: area.bottom() - footer_h,
+        height: footer_h,
         ..area
     };
     let body = Rect {
         y: area.y + 1,
-        height: area.height - 2,
+        height: area.height - 1 - footer_h,
         ..area
     };
     f.render_widget(Paragraph::new(header_line(app)), header);
-    f.render_widget(Paragraph::new(footer_line(app, leader)), footer);
+    f.render_widget(Paragraph::new(rows), footer);
 
     if app.projects_view || app.projects.is_empty() {
         render_projects(f, app, body);
@@ -321,6 +329,40 @@ fn render_projects(f: &mut Frame, app: &App, body: Rect) {
         })
         .collect();
     f.render_widget(Paragraph::new(lines), body);
+}
+
+/// Hard-wrap a styled line into rows of at most `width` columns, keeping each span's style.
+/// Wraps at any character (like a terminal input box), and `\n` starts a new row.
+fn wrap_line(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let mut rows = Vec::new();
+    let mut row: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for span in line.spans {
+        let style = span.style;
+        let mut buf = String::new();
+        for ch in span.content.chars() {
+            if ch == '\n' {
+                row.push(Span::styled(std::mem::take(&mut buf), style));
+                rows.push(Line::from(std::mem::take(&mut row)));
+                used = 0;
+                continue;
+            }
+            let w = Span::raw(ch.to_string()).width();
+            if used + w > width {
+                row.push(Span::styled(std::mem::take(&mut buf), style));
+                rows.push(Line::from(std::mem::take(&mut row)));
+                used = 0;
+            }
+            buf.push(ch);
+            used += w;
+        }
+        if !buf.is_empty() {
+            row.push(Span::styled(buf, style));
+        }
+    }
+    rows.push(Line::from(row));
+    rows
 }
 
 fn footer_line(app: &App, leader: &str) -> Line<'static> {
@@ -676,6 +718,70 @@ mod tests {
         );
         // Selected card is drawn with a thick border.
         assert!(s[a1].starts_with("┏"), "{}", s[a1]);
+    }
+
+    #[test]
+    fn long_prompt_wraps_instead_of_running_off_screen() {
+        let mut app = App::default();
+        app.set_data(
+            vec![card("api", "a1")],
+            vec!["api".into()],
+            View::Project("api".into()),
+        );
+        let prompt = "refactor the session launcher so that it reads prompts from files and \
+                      supports very long multi sentence instructions END";
+        app.mode = Mode::NewPrompt {
+            project: "api".into(),
+            name: "fix".into(),
+            prompt: prompt.into(),
+        };
+        let s = draw(&mut app, 40, 30);
+        let text: String = s.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("");
+        assert!(
+            text.contains("END▏"),
+            "whole prompt and cursor visible:\n{}",
+            s.join("\n")
+        );
+        let first = row_of(&s, "fix — prompt:");
+        assert!(
+            first < 29 && first > 20,
+            "footer grew upwards over several rows"
+        );
+        assert!(
+            s[29].contains("Esc cancel"),
+            "hint at the bottom: {}",
+            s[29]
+        );
+        // Every row fits the width (nothing is cut off at the right edge).
+        assert!(s.iter().all(|l| l.chars().count() == 40));
+
+        // Capped at a third of the screen; the end (cursor) stays visible.
+        app.mode = Mode::NewPrompt {
+            project: "api".into(),
+            name: "fix".into(),
+            prompt: format!("{}END", "x".repeat(2000)),
+        };
+        let s = draw(&mut app, 40, 30);
+        assert!(s.iter().any(|l| l.contains("END▏")));
+        assert!(
+            !s.iter().any(|l| l.contains("fix — prompt:")),
+            "start scrolled away"
+        );
+        assert!(s[0].contains("api"), "header still shown: {}", s[0]);
+    }
+
+    #[test]
+    fn wrap_line_keeps_styles_and_breaks_on_newlines() {
+        let l = Line::from(vec![
+            Span::raw("ab"),
+            Span::styled("cdef", Style::new().bold()),
+        ]);
+        let rows = wrap_line(l, 3);
+        let text: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        assert_eq!(text, ["abc", "def"]);
+        assert!(rows[1].spans[0].style.add_modifier.contains(Modifier::BOLD));
+        let rows = wrap_line(Line::from(vec![Span::raw(String::from("a\nb"))]), 10);
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]
