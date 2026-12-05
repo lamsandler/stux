@@ -16,6 +16,8 @@ pub enum Live {
     Exited,
     Detached,
     Trust,
+    /// A window with only a shell: Claude was never started (or its pane was closed).
+    Shell,
 }
 
 impl Live {
@@ -25,6 +27,7 @@ impl Live {
             Live::Exited => "exited",
             Live::Detached => "detached",
             Live::Trust => "trust?",
+            Live::Shell => "shell",
         }
     }
 }
@@ -50,10 +53,11 @@ pub fn windows_by_id(t: &Tmux) -> Result<HashMap<String, Window>> {
     Ok(m)
 }
 
-/// Status of one session from its window (if any) and its captured screen (if any).
+/// Status of one session from its window (if any) and its Claude pane's screen (if any).
 pub fn status_of(w: Option<&Window>, screen: Option<&str>) -> Live {
     match w {
         None => Live::Detached,
+        Some(w) if w.claude_pane.is_none() => Live::Shell,
         Some(w) if w.dead || w.exited => Live::Exited,
         Some(_) if screen.is_some_and(|c| c.contains(TRUST_MARKER)) => Live::Trust,
         Some(_) => Live::Running,
@@ -66,7 +70,7 @@ pub fn statuses(t: &Tmux, sessions: &[Session]) -> Result<Vec<Live>> {
     let alive: Vec<&str> = sessions
         .iter()
         .filter_map(|s| wins.get(&s.id).filter(|w| !w.dead && !w.exited))
-        .map(|w| w.pane_id.as_str())
+        .filter_map(|w| w.claude_pane.as_deref())
         .collect();
     // A pane can vanish between list and capture (e.g. a concurrent `rm`): degrade to "running".
     let caps = tmux::capture_many(t, &alive).unwrap_or_default();
@@ -75,7 +79,9 @@ pub fn statuses(t: &Tmux, sessions: &[Session]) -> Result<Vec<Live>> {
         .iter()
         .map(|s| {
             let w = wins.get(&s.id);
-            let screen = w.and_then(|w| cap_by_pane.get(w.pane_id.as_str()));
+            let screen = w
+                .and_then(|w| w.claude_pane.as_deref())
+                .and_then(|p| cap_by_pane.get(p));
             status_of(w, screen.map(|c| c.as_str()))
         })
         .collect())
@@ -143,10 +149,8 @@ mod tests {
             window_id: "@1".into(),
             stux_id: "a".into(),
             pane_id: "%1".into(),
-            dead: false,
-            exited: false,
-            shell: false,
-            activity: 0,
+            claude_pane: Some("%1".into()),
+            ..Window::default()
         };
         assert_eq!(
             status_of(Some(&w), Some(" Accessing workspace:")),
@@ -154,5 +158,10 @@ mod tests {
         );
         assert_eq!(status_of(Some(&w), None), Live::Running);
         assert_eq!(status_of(None, Some("Accessing workspace")), Live::Detached);
+        let shell_only = Window {
+            claude_pane: None,
+            ..w
+        };
+        assert_eq!(status_of(Some(&shell_only), None), Live::Shell);
     }
 }

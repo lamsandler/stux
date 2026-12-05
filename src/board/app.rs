@@ -52,8 +52,8 @@ pub struct ProjectRow {
     pub name: String,
     /// Repo path for display (`~`-shortened).
     pub repo: String,
-    /// Session counts: running, trust?, exited, detached.
-    pub counts: [usize; 4],
+    /// Session counts: running, trust?, shell, exited, detached.
+    pub counts: [usize; 5],
     /// Seconds since the most recent output in any of its sessions.
     pub last: Option<u64>,
 }
@@ -125,10 +125,14 @@ pub enum Mode {
 pub enum Action {
     Open(String),
     Resume(String),
+    /// Open the session with its shell in front.
+    Terminal(String),
     New {
         project: String,
         name: String,
         prompt: String,
+        /// Start Claude (a prompt, or `n`/`N` picked Claude); otherwise a shell.
+        claude: bool,
     },
     /// Load the project's conversations, then switch to `Mode::NewResume`.
     LoadConversations {
@@ -177,6 +181,10 @@ pub struct App {
     pending_g: bool,
     /// Vim-style count typed before a movement key (`3l`); 0 = none.
     count: usize,
+    /// config.toml `default_mode = "claude"`: `n` starts Claude, `N` a shell (else the reverse).
+    pub default_claude: bool,
+    /// The session being created starts Claude even without a prompt (`n` vs `N`).
+    new_claude: bool,
 }
 
 impl Default for App {
@@ -196,6 +204,8 @@ impl Default for App {
             proj_sel: 0,
             pending_g: false,
             count: 0,
+            default_claude: false,
+            new_claude: false,
         }
     }
 }
@@ -236,14 +246,15 @@ impl App {
         self.projects
             .iter()
             .map(|p| {
-                let mut counts = [0; 4];
+                let mut counts = [0; 5];
                 let mut last: Option<u64> = None;
                 for c in self.cards.iter().filter(|c| c.project == *p) {
                     counts[match c.status {
                         Live::Running => 0,
                         Live::Trust => 1,
-                        Live::Exited => 2,
-                        Live::Detached => 3,
+                        Live::Shell => 2,
+                        Live::Exited => 3,
+                        Live::Detached => 4,
                     }] += 1;
                     if let Some(i) = c.idle {
                         last = Some(last.map_or(i, |l| l.min(i)));
@@ -498,10 +509,12 @@ impl App {
                 }
                 KeyCode::Enter => {
                     self.mode = Mode::Normal;
+                    let claude = self.new_claude || !prompt.trim().is_empty();
                     Some(Action::New {
                         project,
                         name,
                         prompt,
+                        claude,
                     })
                 }
                 KeyCode::Tab => {
@@ -617,6 +630,11 @@ impl App {
         };
     }
 
+    /// Whether the session being created (`n` / `N`) starts Claude without a prompt.
+    pub fn new_claude(&self) -> bool {
+        self.new_claude
+    }
+
     /// The pending count, for the footer (0 = none).
     pub fn count(&self) -> usize {
         self.count
@@ -637,8 +655,9 @@ impl App {
                 let name = rows.get(self.proj_sel)?.name.clone();
                 return self.open_project(&name);
             }
-            KeyCode::Char('n') => match rows.get(self.proj_sel) {
+            KeyCode::Char(c @ ('n' | 'N')) => match rows.get(self.proj_sel) {
                 Some(r) => {
+                    self.new_claude = self.default_claude == (c == 'n');
                     self.mode = Mode::NewName {
                         project: r.name.clone(),
                         name: String::new(),
@@ -722,8 +741,10 @@ impl App {
                 return self.selected().map(|c| Action::Open(c.id.clone()));
             }
             KeyCode::Char('r') => return self.selected().map(|c| Action::Resume(c.id.clone())),
-            KeyCode::Char('n') => match self.selected_project() {
+            KeyCode::Char('t') => return self.selected().map(|c| Action::Terminal(c.id.clone())),
+            KeyCode::Char(c @ ('n' | 'N')) => match self.selected_project() {
                 Some(project) => {
+                    self.new_claude = self.default_claude == (c == 'n');
                     self.mode = Mode::NewName {
                         project,
                         name: String::new(),
@@ -974,7 +995,8 @@ mod tests {
             Some(Action::New {
                 project: "p1".into(),
                 name: "foo".into(),
-                prompt: "fix it;".into()
+                prompt: "fix it;".into(),
+                claude: true,
             })
         );
         // n on an empty project section still knows the project.
@@ -984,9 +1006,27 @@ mod tests {
             Some(Action::New {
                 project: "p3".into(),
                 name: "".into(),
-                prompt: "".into()
+                prompt: "".into(),
+                claude: false,
             })
         );
+        // N: the other mode (Claude, since the default is a shell).
+        assert_eq!(
+            key(&mut a, "N\n\n"),
+            Some(Action::New {
+                project: "p3".into(),
+                name: "".into(),
+                prompt: "".into(),
+                claude: true,
+            })
+        );
+        a.default_claude = true;
+        assert!(matches!(
+            key(&mut a, "N\n\n"),
+            Some(Action::New { claude: false, .. })
+        ));
+        key(&mut a, "gg");
+        assert_eq!(key(&mut a, "t"), Some(Action::Terminal("p1-a".into())));
     }
 
     #[test]
@@ -1067,7 +1107,8 @@ mod tests {
             Some(Action::New {
                 project: "p1".into(),
                 name: "foo".into(),
-                prompt: "hi".into()
+                prompt: "hi".into(),
+                claude: true,
             })
         );
         a.mode = resume_mode(rows(1));
@@ -1093,7 +1134,7 @@ mod tests {
         assert!(a.projects_view);
         let rows = a.project_rows();
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].counts, [5, 0, 0, 0]);
+        assert_eq!(rows[0].counts, [5, 0, 0, 0, 0]);
         assert_eq!(rows[2].sessions(), 0);
         key(&mut a, "j");
         assert_eq!(row(&a), "p2");

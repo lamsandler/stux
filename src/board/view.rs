@@ -24,6 +24,7 @@ fn status_style(s: Live) -> Style {
         Live::Running => Style::new().fg(Color::Green),
         Live::Trust => Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         Live::Exited => Style::new().fg(Color::Red),
+        Live::Shell => Style::new().fg(Color::Cyan),
         Live::Detached => Style::new().fg(Color::DarkGray),
     }
 }
@@ -249,7 +250,7 @@ fn tail(s: &str, w: usize) -> String {
 }
 
 fn counts_text(r: &ProjectRow) -> String {
-    let parts: Vec<String> = ["running", "trust?", "exited", "detached"]
+    let parts: Vec<String> = ["running", "trust?", "shell", "exited", "detached"]
         .iter()
         .zip(r.counts)
         .filter(|(_, n)| *n > 0)
@@ -386,6 +387,14 @@ fn footer_line(app: &App, leader: &str) -> Line<'static> {
         ]),
         Mode::NewPrompt { name, prompt, .. } => Line::from(vec![
             Span::styled(
+                if app.new_claude() || !prompt.trim().is_empty() {
+                    " claude ·"
+                } else {
+                    " shell ·"
+                },
+                dim,
+            ),
+            Span::styled(
                 format!(
                     " {} — prompt: ",
                     if name.is_empty() { "<generated>" } else { name }
@@ -394,7 +403,11 @@ fn footer_line(app: &App, leader: &str) -> Line<'static> {
             ),
             Span::raw(format!("{prompt}▏")),
             Span::styled(
-                "  (optional · Enter start · Tab: prompt ⇄ resume · Esc cancel)",
+                if app.new_claude() {
+                    "  (optional · Enter start · Tab: prompt ⇄ resume · Esc cancel)"
+                } else {
+                    "  (empty: shell, Claude later via leader c · a prompt starts Claude · Tab: resume · Esc cancel)"
+                },
                 dim,
             ),
         ]),
@@ -437,7 +450,7 @@ fn footer_line(app: &App, leader: &str) -> Line<'static> {
         )),
         Mode::Normal | Mode::Help => Line::from(Span::styled(
             format!(
-                " ⏎ open  n new  x rm  / filter  Esc up  ? keys  q detach │ {leader} b: back here"
+                " ⏎ open  t shell  r claude  n new  x rm  / filter  ? keys  q detach │ {leader} b: back here"
             ),
             dim,
         )),
@@ -622,13 +635,15 @@ fn render_help(f: &mut Frame, area: Rect, leader: &str) {
         "  h j k l / arrows   move (h at the left edge: up); 3l, 2j, 2w …".into(),
         "  Esc / -            up to projects".into(),
         "  w / b, gg / G      next / previous project, first / last".into(),
-        "  Enter / i          open session (detached: resume)".into(),
-        "  r resume · x remove · n new (Tab: prompt ⇄ resume)".into(),
+        "  Enter / i          open session (detached: reopen)".into(),
+        "  t shell · r Claude (start / resume) · x remove".into(),
+        "  n new (shell; a prompt starts Claude) · N new with Claude".into(),
         "  Tab / a            this project <-> all projects".into(),
         "Everywhere:  / filter · ? help · q detach".into(),
         String::new(),
         format!("Inside a session press {leader}, then:"),
         "  b board · h / l windows (3l: three right) · [ scroll · d detach".into(),
+        "  t shell · c Claude · o toggle · z both side by side".into(),
         String::new(),
         "any key closes this help".into(),
     ];
@@ -719,7 +734,7 @@ mod tests {
         assert!(s[a1].contains(" a10 "), "id in the card title: {}", s[a1]);
         assert!(s.iter().any(|l| l.contains("preview of a2")));
         assert!(
-            s.last().unwrap().contains("C-a b: back here"),
+            s[s.len() - 2..].concat().contains("C-a b: back here"),
             "footer shows the configured leader"
         );
         // Selected card is drawn with a thick border.

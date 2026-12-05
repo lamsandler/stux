@@ -7,6 +7,10 @@ const HELP: &[&str] = &[
     "  h   previous session",
     "  l   next session",
     "  3l  three sessions right (any count)",
+    "  t   this session's shell",
+    "  c   this session's Claude (starts it)",
+    "  o   toggle shell <-> Claude",
+    "  z   both side by side <-> one",
     "  [   scroll / copy mode (vi keys)",
     "  d   detach (sessions keep running)",
     "  ?   this help",
@@ -20,11 +24,23 @@ const HELP: &[&str] = &[
 pub fn render(leader: &str, exe: &str) -> String {
     // Quotes in the path would break the hook's quoting; skip the hook then (tabs are still
     // re-grouped by every stux command).
-    let hook = if exe.contains(['\'', '"', '\\']) {
-        String::new()
-    } else {
+    let safe = !exe.contains(['\'', '"', '\\']);
+    let hook = if safe {
         format!("set-hook -g window-unlinked \"run-shell -b '{exe} _layout >/dev/null 2>&1'\"")
+    } else {
+        String::new()
     };
+    // Shell / Claude panes of the current session window (`stux _focus`; creates if missing).
+    let focus: Vec<String> = [("t", "shell"), ("c", "claude"), ("o", "other")]
+        .iter()
+        .filter(|_| safe)
+        .map(|(k, what)| {
+            format!(
+                "bind -T stux {k} run-shell -b \"'{exe}' _focus {what} '#{{pane_id}}'\" \\; set -gu @stux_count"
+            )
+        })
+        .collect();
+    let focus = focus.join("\n");
     // printf '%s\n' 'line' 'line' ... ; lines contain no single quotes.
     let lines: Vec<String> = HELP.iter().map(|l| format!("'{l}'")).collect();
     let help_cmd = format!("printf '%s\\n' {}; read _", lines.join(" "));
@@ -58,6 +74,8 @@ bind -T stux b run-shell -C 'select-window -t "#{{W:#{{?#{{@stux_board}},#{{wind
 {counts}
 bind -T stux h run-shell -C 'select-window -t :-#{{?#{{@stux_count}},#{{@stux_count}},1}}' \; set -gu @stux_count
 bind -T stux l run-shell -C 'select-window -t :+#{{?#{{@stux_count}},#{{@stux_count}},1}}' \; set -gu @stux_count
+{focus}
+bind -T stux z resize-pane -Z \; set -gu @stux_count
 bind -T stux d detach-client
 bind -T stux [ copy-mode
 bind -T stux ? display-popup -w {help_w} -h {help_h} -E "{help_cmd}"
@@ -76,8 +94,8 @@ set -g status-right '#[fg=colour247]{leader} b#[fg=colour252] board  #[fg=colour
 # project and puts the project name in @stux_group on the first window of each group.
 set -g window-status-separator ''
 set -g renumber-windows on
-set -g window-status-format '#{{?#{{@stux_group}},#[fg=colour240]│ #[fg=colour180]#{{@stux_group}}:#[fg=colour252] ,}}#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}},#[fg=colour174] (exited)#[fg=colour252],}} '
-set -g window-status-current-format '#{{?#{{@stux_group}},#[fg=colour240]│ #[fg=colour180]#{{@stux_group}}:#[fg=colour252] ,}}#[bg=colour110,fg=colour16,bold] #{{?#{{@stux_board}},◆ ,}}#W#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} #[default] '
+set -g window-status-format '#{{?#{{@stux_group}},#[fg=colour240]│ #[fg=colour180]#{{@stux_group}}:#[fg=colour252] ,}}#{{?#{{@stux_board}},◆ ,}}#W#{{?#{{==:#{{@stux_role}},shell}},#[fg=colour247] $#[fg=colour252],}}#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}},#[fg=colour174] (exited)#[fg=colour252],}} '
+set -g window-status-current-format '#{{?#{{@stux_group}},#[fg=colour240]│ #[fg=colour180]#{{@stux_group}}:#[fg=colour252] ,}}#[bg=colour110,fg=colour16,bold] #{{?#{{@stux_board}},◆ ,}}#W#{{?#{{==:#{{@stux_role}},shell}}, $,}}#{{?#{{||:#{{pane_dead}},#{{@stux_exited}}}}, (exited),}} #[default] '
 {hook}
 "##
     )
@@ -117,6 +135,9 @@ mod tests {
             "h run-shell -C 'select-window -t :-#{?#{@stux_count},#{@stux_count},1}'",
             "l run-shell -C 'select-window -t :+#{?#{@stux_count},#{@stux_count},1}'",
             "3 set -gF @stux_count '#{@stux_count}3' \\; switch-client -T stux",
+            "t run-shell -b \"'/bin/stux' _focus shell '#{pane_id}'\"",
+            "o run-shell -b \"'/bin/stux' _focus other '#{pane_id}'\"",
+            "z resize-pane -Z",
             "d detach-client",
             "? display-popup",
         ] {

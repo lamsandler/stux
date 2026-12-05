@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use super::{attach, ensure_session, spawn_window};
-use crate::config::Ctx;
+use crate::config::{Ctx, StartMode};
 use crate::state::{self, Session};
 use crate::{claude, git, paths};
 
 /// `stux new`: create a session for the repo containing the current directory.
+#[allow(clippy::too_many_arguments)] // one per CLI flag
 pub fn new(
     ctx: &Ctx,
     name: Option<String>,
@@ -17,6 +18,8 @@ pub fn new(
     // `Some("")`: `--resume` without a value (latest conversation for this repo).
     resume: Option<String>,
     fork: bool,
+    // `Some`: --shell / --claude given.
+    mode: Option<StartMode>,
     no_attach: bool,
 ) -> Result<()> {
     let cwd = std::env::current_dir()?;
@@ -28,7 +31,13 @@ pub fn new(
         None => None,
         Some(arg) => Some(adopt_conversation(ctx, &repo, &cwd, Some(&arg), fork)?),
     };
-    let (sess, window) = create_session(ctx, &repo, name.as_deref(), prompt, base, adopt)?;
+    // A prompt or a conversation to continue only make sense with Claude.
+    let mode = if prompt.is_some() || adopt.is_some() {
+        StartMode::Claude
+    } else {
+        mode.unwrap_or(ctx.cfg.default_mode)
+    };
+    let (sess, window) = create_session(ctx, &repo, name.as_deref(), prompt, base, adopt, mode)?;
     println!(
         "{}  {}  {}  {}",
         sess.id,
@@ -113,8 +122,9 @@ fn adopt_conversation(
 }
 
 /// Create worktree + branch + window for a new session in `repo` (registered if unknown).
-/// With `adopt`, the session continues (or forks) an existing conversation instead of starting
-/// a new one. Returns the session and its window id. Rolls everything back on failure.
+/// The window starts with pane `mode` (forced to Claude by a prompt or `adopt`). With `adopt`,
+/// the session continues (or forks) an existing conversation instead of starting a new one.
+/// Returns the session and its window id. Rolls everything back on failure.
 pub fn create_session(
     ctx: &Ctx,
     repo: &Path,
@@ -122,6 +132,7 @@ pub fn create_session(
     prompt: Option<String>,
     base: Option<String>,
     adopt: Option<Adopt>,
+    mode: StartMode,
 ) -> Result<(Session, String)> {
     let wanted = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => {
@@ -134,6 +145,11 @@ pub fn create_session(
         None => paths::generated_name(),
     };
     let prompt = prompt.filter(|p| !p.trim().is_empty());
+    let mode = if prompt.is_some() || adopt.is_some() {
+        StartMode::Claude
+    } else {
+        mode
+    };
     let root = ctx.worktree_root();
 
     // 1. Reserve project, name, branch and id under the lock (fast git checks only).
@@ -166,6 +182,7 @@ pub fn create_session(
             base: base.clone().unwrap_or_else(|| project.base_branch.clone()),
             prompt: prompt.clone(),
             started: false,
+            claude: false,
             done: None,
             created_at: state::now(),
         };
@@ -174,7 +191,7 @@ pub fn create_session(
     })?;
 
     // 2. Slow work outside the lock; roll back the reservation on failure.
-    match create(ctx, repo, &sess, adopt.is_some()) {
+    match create(ctx, repo, &sess, mode) {
         Ok(w) => Ok((sess, w)),
         Err(e) => {
             let _ = state::update(&ctx.home, |st| {
@@ -187,7 +204,7 @@ pub fn create_session(
 }
 
 /// Create the worktree and the tmux window; returns the window id.
-fn create(ctx: &Ctx, repo: &Path, s: &Session, resume: bool) -> Result<String> {
+fn create(ctx: &Ctx, repo: &Path, s: &Session, mode: StartMode) -> Result<String> {
     if let Some(parent) = s.worktree.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -198,7 +215,7 @@ fn create(ctx: &Ctx, repo: &Path, s: &Session, resume: bool) -> Result<String> {
         // An already-running server that never had a view (started by an older stux) also
         // lands on this project.
         super::init_scope(&t, &view)?;
-        spawn_window(ctx, &t, s, resume)
+        spawn_window(ctx, &t, s, mode)
     });
     if launched.is_err() {
         let _ = git::worktree_remove(repo, &s.worktree, true);

@@ -8,15 +8,18 @@ mod run;
 use anyhow::{Context, Result, bail};
 
 use crate::cli::{Cli, Cmd};
-use crate::config::Ctx;
+use crate::config::{Ctx, StartMode};
 use crate::state::{self, Session};
-use crate::tmux::{SESSION, Tmux};
+use crate::tmux::{SESSION, Tmux, Window};
 use crate::{git, live, tmux_conf};
 
 pub fn dispatch(cli: Cli) -> Result<()> {
     // `_run` must not depend on anything but its session id and $TMUX.
     if let Some(Cmd::Run { id, resume }) = &cli.cmd {
         return run::run(id, *resume);
+    }
+    if let Some(Cmd::Shell { id }) = &cli.cmd {
+        return run::shell(id);
     }
     let ctx = Ctx::load()?;
     match cli.cmd {
@@ -27,8 +30,17 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             base,
             resume,
             fork,
+            shell,
+            claude,
             no_attach,
-        }) => new::new(&ctx, name, prompt, base, resume, fork, no_attach),
+        }) => {
+            let mode = match (shell, claude) {
+                (true, _) => Some(StartMode::Shell),
+                (_, true) => Some(StartMode::Claude),
+                _ => None,
+            };
+            new::new(&ctx, name, prompt, base, resume, fork, mode, no_attach)
+        }
         Some(Cmd::Ls { json }) => ls::ls(&ctx, json),
         Some(Cmd::Rm { id, force }) => rm::rm(&ctx, &id, force),
         Some(Cmd::Project(cmd)) => project::run(&ctx, cmd),
@@ -38,7 +50,13 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             let _ = relayout(&ctx, &outer_tmux(&ctx));
             Ok(())
         }
-        Some(Cmd::Run { .. }) => unreachable!("handled above"),
+        Some(Cmd::Focus { what, pane }) => {
+            if let Err(e) = focus_from_key(&ctx, &what, &pane) {
+                let _ = outer_tmux(&ctx).run(&["display-message", &format!("stux: {e:#}")]);
+            }
+            Ok(())
+        }
+        Some(Cmd::Run { .. } | Cmd::Shell { .. }) => unreachable!("handled above"),
     }
 }
 
@@ -208,36 +226,81 @@ pub fn relayout(ctx: &Ctx, t: &Tmux) -> Result<()> {
     crate::tmux::layout(t, &order)
 }
 
-/// Start `_run` for a session in a new window; returns the window id.
-pub fn spawn_window(ctx: &Ctx, t: &Tmux, s: &Session, resume: bool) -> Result<String> {
-    let mut args: Vec<String> = ["new-window", "-d", "-P", "-F", "#{window_id}", "-t"]
-        .map(String::from)
-        .into();
-    args.extend([
-        format!("={SESSION}:"),
-        "-n".into(),
-        s.name.clone(),
-        "-c".into(),
-    ]);
-    args.push(s.worktree.to_string_lossy().into_owned());
+/// Has Claude ever run for this session (so starting it again means resuming)?
+pub fn claude_used(s: &Session) -> bool {
+    s.started || s.fork_from.is_some() || crate::claude::transcript_exists(s.claude_session)
+}
+
+/// `-c <worktree> -e ... <stux> _run|_shell <id>`: the tail of a new-window / split-window /
+/// respawn-pane call that starts pane `mode` for session `s`. Claude resumes when it ran before.
+fn pane_args(ctx: &Ctx, s: &Session, mode: StartMode) -> Result<Vec<String>> {
+    let mut args: Vec<String> = vec!["-c".into(), s.worktree.to_string_lossy().into_owned()];
     args.extend(["-e".into(), format!("STUX_SESSION_ID={}", s.id)]);
     args.extend(window_env(ctx));
     // tmux only ever sees ids: user text never reaches its command parser (SPEC §7.1).
-    args.extend([exe()?, "_run".into(), s.id.clone()]);
-    if resume {
-        args.push("--resume".into());
+    match mode {
+        StartMode::Shell => args.extend([exe()?, "_shell".into(), s.id.clone()]),
+        StartMode::Claude => {
+            if !s.claude {
+                state::update(&ctx.home, |st| {
+                    if let Some(x) = st.sessions.iter_mut().find(|x| x.id == s.id) {
+                        x.claude = true;
+                    }
+                    Ok(())
+                })?;
+            }
+            args.extend([exe()?, "_run".into(), s.id.clone()]);
+            if claude_used(s) {
+                args.push("--resume".into());
+            }
+        }
     }
+    Ok(args)
+}
+
+/// Open a new window for a session, starting with pane `mode`; returns the window id.
+pub fn spawn_window(ctx: &Ctx, t: &Tmux, s: &Session, mode: StartMode) -> Result<String> {
+    let mut args: Vec<String> = ["new-window", "-d", "-P", "-F", "#{window_id}", "-t"]
+        .map(String::from)
+        .into();
+    args.extend([format!("={SESSION}:"), "-n".into(), s.name.clone()]);
+    args.extend(pane_args(ctx, s, mode)?);
     let w = t.run(&args)?.trim().to_string();
     // Window ids survive moves, so `w` stays valid.
     let _ = relayout(ctx, t);
     Ok(w)
 }
 
-/// Window showing session `q`; a detached session gets a new window that resumes it.
-pub fn open_session(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
+/// Show pane `mode` of a session's window, creating it (split, then zoomed) when missing.
+/// The window stays zoomed if it was, so one terminal fills the screen at a time.
+pub fn focus(ctx: &Ctx, t: &Tmux, s: &Session, w: &Window, mode: StartMode) -> Result<()> {
+    let existing = match mode {
+        StartMode::Shell => &w.shell_pane,
+        StartMode::Claude => &w.claude_pane,
+    };
+    if let Some(p) = existing {
+        t.run(&["select-pane", "-Z", "-t", p])?;
+        return Ok(());
+    }
+    let mut args: Vec<String> = ["split-window", "-h", "-P", "-F", "#{pane_id}", "-t"]
+        .map(String::from)
+        .into();
+    args.push(w.window_id.clone());
+    args.extend(pane_args(ctx, s, mode)?);
+    let p = t.run(&args)?.trim().to_string();
+    t.run(&["resize-pane", "-Z", "-t", &p])?;
+    Ok(())
+}
+
+/// Window showing session `q`, with pane `mode` in front (`None`: whatever it shows now).
+/// A detached session gets a new window: `mode`, or else Claude if it ever ran, else a shell.
+pub fn open_in(ctx: &Ctx, t: &Tmux, q: &str, mode: Option<StartMode>) -> Result<String> {
     let st = state::read(&ctx.home)?;
     let s = st.resolve(q)?.clone();
     if let Some(w) = live::windows_by_id(t)?.remove(&s.id) {
+        if let Some(m) = mode {
+            focus(ctx, t, &s, &w, m)?;
+        }
         return Ok(w.window_id);
     }
     if !s.worktree.exists() {
@@ -247,24 +310,36 @@ pub fn open_session(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
             s.id
         );
     }
-    spawn_window(ctx, t, &s, true)
+    let mode = mode.unwrap_or(if s.claude || claude_used(&s) {
+        StartMode::Claude
+    } else {
+        StartMode::Shell
+    });
+    spawn_window(ctx, t, &s, mode)
 }
 
-/// Resume session `q`: reopen if detached, press `r` in its exit menu if claude exited,
-/// restart `_run` if its pane died. Returns the window id.
+/// Window showing session `q`; a detached session gets a new window.
+pub fn open_session(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
+    open_in(ctx, t, q, None)
+}
+
+/// Resume Claude in session `q` and bring its pane to the front: reopen if detached, start it
+/// if the window only has a shell, press `r` in its exit menu if it exited, restart `_run` if
+/// its pane died. Returns the window id.
 pub fn resume_session(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
     let st = state::read(&ctx.home)?;
     let s = st.resolve(q)?.clone();
     let Some(w) = live::windows_by_id(t)?.remove(&s.id) else {
-        return open_session(ctx, t, &s.id);
+        return open_in(ctx, t, &s.id, Some(StartMode::Claude));
+    };
+    let Some(pane) = w.claude_pane.clone() else {
+        focus(ctx, t, &s, &w, StartMode::Claude)?;
+        return Ok(w.window_id);
     };
     if w.dead {
         let mut args: Vec<String> = vec!["respawn-pane".into(), "-k".into()];
-        args.extend(["-t".into(), w.pane_id.clone(), "-c".into()]);
-        args.push(s.worktree.to_string_lossy().into_owned());
-        args.extend(["-e".into(), format!("STUX_SESSION_ID={}", s.id)]);
-        args.extend(window_env(ctx));
-        args.extend([exe()?, "_run".into(), s.id.clone(), "--resume".into()]);
+        args.extend(["-t".into(), pane.clone()]);
+        args.extend(pane_args(ctx, &s, StartMode::Claude)?);
         t.run(&args)?;
     } else if w.exited && w.shell {
         bail!(
@@ -272,9 +347,32 @@ pub fn resume_session(ctx: &Ctx, t: &Tmux, q: &str) -> Result<String> {
             s.name
         );
     } else if w.exited {
-        t.run(&["send-keys", "-t", &w.pane_id, "r"])?;
+        t.run(&["send-keys", "-t", &pane, "r"])?;
     }
+    t.run(&["select-pane", "-Z", "-t", &pane])?;
     Ok(w.window_id)
+}
+
+/// `stux _focus <shell|claude|other> <pane>`, run by the leader keys t / c / o from inside a
+/// session window. Errors go to the status line, since nobody sees run-shell's output.
+pub fn focus_from_key(ctx: &Ctx, what: &str, pane: &str) -> Result<()> {
+    let t = outer_tmux(ctx);
+    let wid = t.run(&["display-message", "-p", "-t", pane, "#{window_id}"])?;
+    let Some(w) = live::windows_by_id(&t)?
+        .into_values()
+        .find(|w| w.window_id == wid.trim())
+    else {
+        bail!("not a session window (open one from the board)");
+    };
+    let mode = match what {
+        "shell" => StartMode::Shell,
+        "claude" => StartMode::Claude,
+        // The other one: from Claude to the shell and back (like vim's Ctrl-^).
+        _ if w.claude_pane.as_deref() == Some(w.pane_id.as_str()) => StartMode::Shell,
+        _ => StartMode::Claude,
+    };
+    let s = state::read(&ctx.home)?.session(&w.stux_id)?.clone();
+    focus(ctx, &t, &s, &w, mode)
 }
 
 /// Project whose repo (or one of its worktrees) contains the current directory.

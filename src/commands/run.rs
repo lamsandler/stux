@@ -20,9 +20,7 @@ pub fn run(id: &str, resume: bool) -> Result<()> {
     // 1. Tag our own window first. Plain `tmux` (no -L): $TMUX names the right server.
     let pane = std::env::var("TMUX_PANE").ok();
     match &pane {
-        Some(p) => {
-            Tmux::inner().run(&["set-option", "-w", "-t", p, "@stux_id", id])?;
-        }
+        Some(p) => tag(p, id, "claude")?,
         None => eprintln!("stux _run: TMUX_PANE not set; window not tagged"),
     }
 
@@ -45,11 +43,52 @@ pub fn run(id: &str, resume: bool) -> Result<()> {
             Ok(how) => print!("\r\n\x1b[1mclaude {how}\x1b[0m\r\n"),
             Err(e) => eprint!("\r\n\x1b[1mstux: {e:#}\x1b[0m\r\n"),
         }
-        match menu(&ctx, id, pane.as_deref(), tty.as_deref())? {
+        match menu(&ctx, pane.as_deref())? {
             Next::Resume => resume = true,
             Next::Quit => return Ok(()),
         }
     }
+}
+
+/// Tag our pane: the window gets the session id, the pane its role (`claude` / `shell`).
+fn tag(pane: &str, id: &str, role: &str) -> Result<()> {
+    Tmux::inner().run(&[
+        "set-option",
+        "-w",
+        "-t",
+        pane,
+        "@stux_id",
+        id,
+        ";",
+        "set-option",
+        "-p",
+        "-t",
+        pane,
+        "@stux_role",
+        role,
+    ])?;
+    Ok(())
+}
+
+/// `stux _shell <id>`: a session's shell pane. Tags it, then becomes the user's login shell in
+/// the worktree (tmux already started us there). `exit` closes the pane like any tmux pane;
+/// when it was the window's last pane the session shows as detached and Enter reopens it.
+pub fn shell(id: &str) -> Result<()> {
+    if let Ok(p) = std::env::var("TMUX_PANE") {
+        tag(&p, id, "shell")?;
+        // remain-on-exit is on globally (for Claude's pane); a shell pane just goes away.
+        Tmux::inner().run(&["set-option", "-p", "-t", &p, "remain-on-exit", "off"])?;
+    }
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    let base = Path::new(&shell)
+        .file_name()
+        .map_or("sh".into(), |b| b.to_string_lossy().into_owned());
+    // A leading '-' in argv[0] makes it a login shell, as tmux does for its own panes.
+    let err = Command::new(&shell).arg0(format!("-{base}")).exec();
+    Err(err).with_context(|| format!("starting {shell}"))
 }
 
 /// Spawn claude for session `id` in its worktree.
@@ -154,11 +193,11 @@ enum Next {
 
 const MENU: &str = "\
   r  resume this conversation
-  s  open a shell in the worktree (exit it to come back here)
+  s  switch to the session's shell (leader o comes back here)
   d  detach (everything keeps running)
-  x  close this window (worktree and branch are kept; `stux rm` removes them)";
+  x  close Claude's pane (worktree and branch are kept; `stux rm` removes them)";
 
-fn menu(ctx: &Ctx, id: &str, pane: Option<&str>, tty: Option<&str>) -> Result<Next> {
+fn menu(ctx: &Ctx, pane: Option<&str>) -> Result<Next> {
     loop {
         print!("\r\n{}\r\n", MENU.replace('\n', "\r\n"));
         let _ = std::io::stdout().flush();
@@ -171,28 +210,19 @@ fn menu(ctx: &Ctx, id: &str, pane: Option<&str>, tty: Option<&str>) -> Result<Ne
         match key {
             b'r' => return Ok(Next::Resume),
             b's' => {
-                let s = state::read(&ctx.home)?.session(id)?.clone();
-                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-                println!("(shell in {} — `exit` to return)", s.worktree.display());
-                let mut cmd = Command::new(&shell);
-                cmd.current_dir(&s.worktree);
-                // While the shell runs, the board's `r` must not type into this pane.
-                set_flag(pane, "@stux_shell", true);
-                match spawn(cmd) {
-                    Ok(mut c) => {
-                        let _ = c.wait();
-                    }
-                    Err(e) => eprintln!("stux: starting {shell}: {e}"),
+                if let Some(p) = pane
+                    && let Err(e) = crate::commands::focus_from_key(ctx, "shell", p)
+                {
+                    eprint!("\r\nstux: {e:#}\r\n");
                 }
-                set_flag(pane, "@stux_shell", false);
-                stty_set(tty);
             }
             b'd' => {
                 let _ = Tmux::inner().run(&["detach-client"]);
             }
             b'x' => {
+                // The window goes with it when this is its only pane.
                 if let Some(p) = pane {
-                    let _ = Tmux::inner().run(&["kill-window", "-t", p]);
+                    let _ = Tmux::inner().run(&["kill-pane", "-t", p]);
                 }
                 return Ok(Next::Quit);
             }

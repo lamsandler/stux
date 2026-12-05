@@ -67,8 +67,12 @@ pub enum Cmd {
 Start Claude on a new git worktree of the repo you're in.
 
 Creates branch stux/<name> and worktree ~/.stux/worktrees/<project>/<name> from the project's
-base branch, opens a tmux window running Claude there, and attaches to it. The repo is
-registered as a project the first time. Taken names get a -2, -3, ... suffix.
+base branch, opens a tmux window there, and attaches to it. The repo is registered as a project
+the first time. Taken names get a -2, -3, ... suffix.
+
+The window starts with a shell in the worktree; press the leader, then c to start Claude next
+to it (t shows the shell again, o toggles). --prompt, --resume and --claude start Claude right
+away; `default_mode = \"claude\"` in config.toml makes that the default.
 
 With --resume, the session continues an existing Claude conversation (e.g. one you started
 outside stux) in the new worktree instead of starting a fresh one. Without a value it picks the
@@ -78,7 +82,8 @@ continue a copy and leave the original untouched.",
         after_help = "\
 Examples:
   stux new fix-login --prompt \"fix the login redirect\"
-  stux new                       # generated name, e.g. brisk-otter
+  stux new                       # generated name, e.g. brisk-otter; opens a shell
+  stux new api-fix --claude      # start Claude right away
   stux new spike --base develop  # branch from develop instead of the base branch
   stux new docs --no-attach      # create it, stay where you are
   stux new my-feature --resume   # move this repo's latest conversation into a new worktree
@@ -106,6 +111,13 @@ Examples:
         /// With --resume: continue a copy (new session id); the original stays untouched.
         #[arg(long, requires = "resume")]
         fork: bool,
+        /// Start with a shell in the worktree; Claude starts on `<leader> c` (the default
+        /// unless config.toml says `default_mode = "claude"`).
+        #[arg(long, conflicts_with_all = ["prompt", "resume", "claude"])]
+        shell: bool,
+        /// Start Claude right away (implied by --prompt and --resume).
+        #[arg(long)]
+        claude: bool,
         /// Don't attach to the new session (also implied without a terminal).
         #[arg(long)]
         no_attach: bool,
@@ -161,6 +173,16 @@ the project still has sessions.",
     /// Internal: regroup the tab bar (run by a tmux hook).
     #[command(name = "_layout", hide = true)]
     Layout,
+    /// Internal: tmux entrypoint for a session's shell pane.
+    #[command(name = "_shell", hide = true)]
+    Shell { id: String },
+    /// Internal: show a session's shell / claude / other pane (leader t, c, o).
+    #[command(name = "_focus", hide = true)]
+    Focus {
+        #[arg(value_parser = ["shell", "claude", "other"])]
+        what: String,
+        pane: String,
+    },
     /// Internal: tmux entrypoint that runs claude for a session.
     #[command(name = "_run", hide = true)]
     Run {

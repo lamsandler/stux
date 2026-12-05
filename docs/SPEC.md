@@ -144,6 +144,7 @@ spec_globs = ["SPEC.md", "docs/SPEC.md", "spec/**/*.md", "docs/*.md", "README.md
 claude_bin = "claude"         # resolved to an absolute path by `_run`
 claude_args = []              # e.g. ["--permission-mode", "acceptEdits"]
 worktree_root = "~/.stux/worktrees"
+default_mode = "shell"        # new sessions start with "shell" (Claude on <leader> c) or "claude"
 
 [projects.myrepo]
 copy = [".env", ".env.local"] # M2: copied into new worktrees if present; never overwrites
@@ -252,13 +253,30 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 |---|---|
 | `b` | board |
 | `h` / `l` | previous / next session window; with a count (`<leader> 3 l`) jumps that many, wrapping |
-| `o` | parent orchestrator (if any) |
+| `t` / `c` | the session's shell / Claude pane, created on first use (§5.5) |
+| `o` | the other pane: shell ⇄ Claude (vim `Ctrl-^`) |
+| `z` | both panes side by side ⇄ one zoomed |
+| `p` | parent orchestrator (if any; M3, moved from `o`) |
 | `s` | spec viewer for this worktree |
 | `[` | scroll / copy mode |
 | `x` | kill this window (`confirm-before`) |
 | `d` | detach |
 | `?` | help popup |
 | `C-]` | send a literal `C-]` |
+
+### 5.5 Terminal mode (shell and Claude panes)
+
+- **Layout:** a session window holds up to two panes in the worktree.
+  - The `claude` pane runs `stux _run`; the `shell` pane runs `stux _shell`, which tags itself and execs `$SHELL` as a login shell.
+  - Pane option `@stux_role` names the pane; an untagged pane is Claude (windows from before this change).
+  - `@stux_id` stays on the window, so tabs, counts, grouping and `ls` see one window per session.
+- **Zoom:** a new pane is split off and zoomed. `select-pane -Z` switches panes and keeps the zoom, so one terminal fills the window. Leader `z` toggles the zoom.
+- **Default:** new sessions start with only the shell (`default_mode = "shell"`).
+  - `--prompt`, `--resume` and `--claude` start Claude instead, and so do `default_mode = "claude"` and the board's `N`.
+  - The first Claude launch sets `Session.claude`; after that, a detached session reopens with Claude rather than the shell.
+- **Lifetime:** the shell pane has `remain-on-exit off`, so `exit` closes it. A window whose last pane was the shell closes, and the session becomes `detached`. Claude's pane keeps the exit menu (`s` switches to the shell; `x` closes only Claude's pane).
+- **Status:** a window without a Claude pane is `shell`. Trust detection reads Claude's pane; board previews show the visible pane.
+- **Leader keys:** `t`, `c` and `o` call `stux _focus <shell|claude|other> #{pane_id}` via `run-shell -b`; errors go to the status line.
 
 ### 5.4 Resuming a conversation from the board
 

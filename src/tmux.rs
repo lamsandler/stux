@@ -66,12 +66,19 @@ impl Tmux {
     }
 }
 
-/// A window that carries a `@stux_id` tag.
-#[derive(Debug, Clone)]
+/// A window that carries a `@stux_id` tag. It has a Claude pane (`_run`), a shell pane
+/// (`_shell`), or both; pane option `@stux_role` tells them apart (untagged = Claude, as in
+/// windows made before terminal mode).
+#[derive(Debug, Clone, Default)]
 pub struct Window {
     pub window_id: String,
     pub stux_id: String,
+    /// The active (visible) pane: what previews show.
     pub pane_id: String,
+    /// Claude's pane; `None` for a shell-only session.
+    pub claude_pane: Option<String>,
+    pub shell_pane: Option<String>,
+    /// Claude's pane is dead.
     pub dead: bool,
     /// Claude exited and `_run` is showing its exit menu (`@stux_exited`).
     pub exited: bool,
@@ -92,6 +99,8 @@ fn window_format() -> String {
         "#{@stux_exited}",
         "#{@stux_shell}",
         "#{window_activity}",
+        "#{@stux_role}",
+        "#{pane_active}",
     ]
     .join(SEP)
 }
@@ -101,7 +110,7 @@ pub fn list_windows(t: &Tmux) -> Result<Vec<Window>> {
     if !t.has_session() {
         return Ok(Vec::new());
     }
-    let out = t.run(&["list-windows", "-a", "-F", &window_format()])?;
+    let out = t.run(&["list-panes", "-a", "-F", &window_format()])?;
     Ok(parse_windows(&out))
 }
 
@@ -122,7 +131,7 @@ pub fn snapshot(t: &Tmux, panes: &[String]) -> Snapshot {
     let nonce = crate::paths::short_id();
     let marker = |i: usize| format!("<<<stux-snap-{nonce}-{i}>>>");
     let mut args: Vec<String> = vec![
-        "list-windows".into(),
+        "list-panes".into(),
         "-a".into(),
         "-F".into(),
         window_format(),
@@ -167,24 +176,43 @@ pub fn snapshot(t: &Tmux, panes: &[String]) -> Snapshot {
     snap
 }
 
+/// One line per pane (`list-panes -a`), folded into one `Window` per tagged window.
 fn parse_windows(out: &str) -> Vec<Window> {
-    out.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(SEP).collect();
-            match f.as_slice() {
-                [w, id, p, dead, exited, shell, activity] if !id.is_empty() => Some(Window {
+    let mut wins: Vec<Window> = Vec::new();
+    for l in out.lines() {
+        let f: Vec<&str> = l.split(SEP).collect();
+        let [w, id, p, dead, exited, shell, activity, role, active] = f.as_slice() else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let i = match wins.iter().position(|x| x.window_id == *w) {
+            Some(i) => i,
+            None => {
+                wins.push(Window {
                     window_id: w.to_string(),
                     stux_id: id.to_string(),
-                    pane_id: p.to_string(),
-                    dead: *dead == "1",
                     exited: *exited == "1",
                     shell: *shell == "1",
                     activity: activity.parse().unwrap_or(0),
-                }),
-                _ => None,
+                    ..Window::default()
+                });
+                wins.len() - 1
             }
-        })
-        .collect()
+        };
+        let win = &mut wins[i];
+        if *active == "1" || win.pane_id.is_empty() {
+            win.pane_id = p.to_string();
+        }
+        if *role == "shell" {
+            win.shell_pane.get_or_insert_with(|| p.to_string());
+        } else if win.claude_pane.is_none() {
+            win.claude_pane = Some(p.to_string());
+            win.dead = *dead == "1";
+        }
+    }
+    wins
 }
 
 /// Capture the visible text of several panes in one tmux process.
@@ -362,16 +390,36 @@ mod tests {
     #[test]
     fn parse_skips_untagged_windows() {
         let out = format!(
-            "@1{SEP}{SEP}%0{SEP}0{SEP}{SEP}{SEP}5\n@2{SEP}a3f9{SEP}%1{SEP}1{SEP}1{SEP}1{SEP}1700000000\n"
+            "@1{SEP}{SEP}%0{SEP}0{SEP}{SEP}{SEP}5{SEP}{SEP}1\n@2{SEP}a3f9{SEP}%1{SEP}1{SEP}1{SEP}1{SEP}1700000000{SEP}{SEP}1\n"
         );
         let w = parse_windows(&out);
         assert_eq!(w.len(), 1);
+        assert_eq!(w[0].claude_pane.as_deref(), Some("%1"));
+        assert_eq!(w[0].shell_pane, None);
         assert_eq!(w[0].stux_id, "a3f9");
         assert_eq!(w[0].window_id, "@2");
         assert!(w[0].dead);
         assert!(w[0].exited);
         assert!(w[0].shell);
         assert_eq!(w[0].activity, 1_700_000_000);
+    }
+
+    #[test]
+    fn parse_folds_panes_by_role() {
+        let row = |p: &str, dead: &str, role: &str, active: &str| {
+            format!("@3{SEP}b1{SEP}{p}{SEP}{dead}{SEP}{SEP}{SEP}9{SEP}{role}{SEP}{active}\n")
+        };
+        // Claude + shell, shell visible.
+        let w = parse_windows(&(row("%4", "1", "claude", "0") + &row("%5", "0", "shell", "1")));
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].pane_id, "%5");
+        assert_eq!(w[0].claude_pane.as_deref(), Some("%4"));
+        assert_eq!(w[0].shell_pane.as_deref(), Some("%5"));
+        assert!(w[0].dead, "dead refers to Claude's pane");
+        // Shell only.
+        let w = parse_windows(&row("%5", "0", "shell", "1"));
+        assert_eq!(w[0].claude_pane, None);
+        assert!(!w[0].dead);
     }
 
     fn w(id: &str, stux: &str, board: bool, group: &str) -> LayoutWin {

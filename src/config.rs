@@ -12,6 +12,17 @@ pub struct Config {
     pub claude_bin: String,
     pub claude_args: Vec<String>,
     pub worktree_root: Option<String>,
+    /// What a new session starts with when nothing else says (a prompt or `--resume` mean
+    /// Claude): a plain shell in the worktree, or Claude.
+    pub default_mode: StartMode,
+}
+
+/// The two kinds of pane a session window can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartMode {
+    Shell,
+    Claude,
 }
 
 impl Default for Config {
@@ -21,6 +32,7 @@ impl Default for Config {
             claude_bin: "claude".into(),
             claude_args: Vec::new(),
             worktree_root: None,
+            default_mode: StartMode::Shell,
         }
     }
 }
@@ -69,7 +81,13 @@ impl Ctx {
 }
 
 /// Keys this version reads.
-const KNOWN: &[&str] = &["leader", "claude_bin", "claude_args", "worktree_root"];
+const KNOWN: &[&str] = &[
+    "leader",
+    "claude_bin",
+    "claude_args",
+    "worktree_root",
+    "default_mode",
+];
 /// Keys from SPEC §4 that later milestones will read; accepted silently.
 const RESERVED: &[&str] = &["alt_bindings", "spec_viewer", "spec_globs", "projects"];
 
@@ -142,5 +160,11 @@ mod tests {
         assert_eq!(c.claude_bin, "/x/claude");
         assert_eq!(c.leader, "C-]");
         assert!(c.claude_args.is_empty());
+        assert_eq!(c.default_mode, StartMode::Shell);
+        assert_eq!(
+            parse("default_mode = \"claude\"").unwrap().default_mode,
+            StartMode::Claude
+        );
+        assert!(parse("default_mode = \"vim\"").is_err());
     }
 }

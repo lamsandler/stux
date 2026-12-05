@@ -37,7 +37,12 @@ impl Env {
         sh(&root, "chmod", &["+x", fake.to_str().unwrap()]);
         std::fs::write(
             home.join("config.toml"),
-            format!("claude_bin = {:?}\n", fake.to_str().unwrap()),
+            // The tests written before terminal mode expect Claude to start right away;
+            // tests/terminal.rs passes --shell or rewrites this.
+            format!(
+                "claude_bin = {:?}\ndefault_mode = \"claude\"\n",
+                fake.to_str().unwrap()
+            ),
         )
         .unwrap();
         sh(
@@ -78,6 +83,8 @@ impl Env {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
+            // Shell panes (`_shell`) run this; plain sh keeps them quick and quiet.
+            .env("SHELL", "/bin/sh")
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .output()

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::commands::{self, new, outer_tmux, project, rm};
-use crate::config::Ctx;
+use crate::config::{Ctx, StartMode};
 use crate::tmux::{self, Tmux};
 use crate::{live, paths, state};
 pub use app::View;
@@ -27,6 +27,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 
 fn event_loop(ctx: &Ctx, t: &Tmux, term: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut app = App::default();
+    app.default_claude = ctx.cfg.default_mode == StartMode::Claude;
     let mut panes: Vec<String> = Vec::new();
     // Twice: the first pass learns which panes are alive, the second captures them.
     refresh(ctx, t, &mut app, &mut panes);
@@ -76,8 +77,12 @@ fn refresh(ctx: &Ctx, t: &Tmux, app: &mut App, panes: &mut Vec<String>) {
         .iter()
         .map(|s| {
             let w = wins.get(s.id.as_str()).copied();
+            // The preview shows the visible pane; the status reads Claude's (trust dialog).
             let screen = w.and_then(|w| snap.captures.get(&w.pane_id));
-            let status = live::status_of(w, screen.map(String::as_str));
+            let claude_screen = w
+                .and_then(|w| w.claude_pane.as_ref())
+                .and_then(|p| snap.captures.get(p));
+            let status = live::status_of(w, claude_screen.map(String::as_str));
             Card {
                 id: s.id.clone(),
                 name: s.name.clone(),
@@ -93,12 +98,17 @@ fn refresh(ctx: &Ctx, t: &Tmux, app: &mut App, panes: &mut Vec<String>) {
             }
         })
         .collect();
-    // Next tick captures every pane that has a session window (including exit menus).
+    // Next tick captures the visible pane and Claude's pane of every session window
+    // (including exit menus).
     *panes = snap
         .windows
         .iter()
-        .filter(|w| !w.dead && st.sessions.iter().any(|s| s.id == w.stux_id))
-        .map(|w| w.pane_id.clone())
+        .filter(|w| st.sessions.iter().any(|s| s.id == w.stux_id))
+        .flat_map(|w| {
+            let claude = w.claude_pane.clone().filter(|_| !w.dead);
+            let visible = Some(w.pane_id.clone()).filter(|p| Some(p) != claude.as_ref());
+            claude.into_iter().chain(visible)
+        })
         .collect();
     let projects = st.projects.iter().map(|p| p.name.clone()).collect();
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -120,13 +130,24 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
             let w = commands::resume_session(ctx, t, &id)?;
             t.run(&["select-window", "-t", &w])?;
         }
+        Action::Terminal(id) => {
+            let w = commands::open_in(ctx, t, &id, Some(StartMode::Shell))?;
+            t.run(&["select-window", "-t", &w])?;
+        }
         Action::New {
             project,
             name,
             prompt,
+            claude,
         } => {
             let repo = project_repo(ctx, &project)?;
-            let (_, w) = new::create_session(ctx, &repo, Some(&name), Some(prompt), None, None)?;
+            let mode = if claude {
+                StartMode::Claude
+            } else {
+                StartMode::Shell
+            };
+            let (_, w) =
+                new::create_session(ctx, &repo, Some(&name), Some(prompt), None, None, mode)?;
             t.run(&["select-window", "-t", &w])?;
         }
         Action::LoadConversations { project, name } => {
@@ -148,7 +169,15 @@ fn perform(ctx: &Ctx, t: &Tmux, app: &mut App, action: Action) -> Result<()> {
             let conversation = uuid::Uuid::parse_str(&uuid)?;
             let repo = project_repo(ctx, &project)?;
             let adopt = new::Adopt { conversation, fork };
-            let (_, w) = new::create_session(ctx, &repo, Some(&name), None, None, Some(adopt))?;
+            let (_, w) = new::create_session(
+                ctx,
+                &repo,
+                Some(&name),
+                None,
+                None,
+                Some(adopt),
+                StartMode::Claude,
+            )?;
             app.message = Some(new::adopt_note(conversation, fork));
             t.run(&["select-window", "-t", &w])?;
         }

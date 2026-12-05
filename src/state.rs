@@ -54,6 +54,10 @@ pub struct Session {
     /// A transcript exists (set by the UserPromptSubmit hook, M2).
     #[serde(default)]
     pub started: bool,
+    /// Claude was launched in this session at least once (a detached session reopens with
+    /// Claude then, else with its shell).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude: bool,
     pub done: Option<String>,
     pub created_at: u64,
 }
@@ -193,6 +197,7 @@ mod tests {
             base: "main".into(),
             prompt: None,
             started: false,
+            claude: false,
             done: None,
             created_at: 0,
         }

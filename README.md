@@ -22,7 +22,8 @@ Status: **M1**. You get the board plus `new`, `ls` and `rm`. The spec viewer, st
 ```sh
 cd ~/code/myrepo
 stux new fix-login --prompt "fix the login redirect"   # new worktree + branch stux/fix-login, Claude starts in it
-stux new                                               # another session with a generated name
+stux new                                               # a session with a generated name; opens a shell in its worktree
+stux new spike --claude                                # start Claude right away, without a prompt
 stux new docs --no-attach                              # create without switching to it
 stux ls                                                # ID  NAME  PROJECT  BRANCH  STATUS
 stux ls --json                                         # same, machine-readable
@@ -83,9 +84,11 @@ Plain `stux` opens the **board**, your home screen. It has two levels, and the h
 | `h` `j` `k` `l` / arrows | move; `h` at the left edge also goes up |
 | `gg` / `G` | first / last session. Movement keys take a count: `3l`, `2j`, `2w` |
 | `w` / `b` | next / previous project |
-| `Enter` / `i` | open the session; detached sessions (e.g. after a reboot) are resumed |
-| `r` | resume or reopen a detached or exited session |
-| `n` | new session in the selected project: a name, then an optional prompt, or press `Tab` to **resume** one of the project's recorded Claude conversations instead (`j`/`k` pick, `f` fork, `Enter` start, `Esc` back) |
+| `Enter` / `i` | open the session; a detached one (e.g. after a reboot) is reopened with Claude if Claude ever ran there, else with its shell |
+| `t` | open the session with its shell in front |
+| `r` | Claude: start it, resume it after an exit, or reopen a detached session with it |
+| `n` | new session in the selected project: a name, then an optional prompt. Empty starts a shell, and a prompt starts Claude. Or press `Tab` to **resume** one of the project's recorded Claude conversations instead (`j`/`k` pick, `f` fork, `Enter` start, `Esc` back) |
+| `N` | like `n`, but starts Claude even without a prompt |
 | `x` | remove the session (asks `y/N`; a dirty worktree asks again, `F` forces) |
 | `/` , `Esc` | filter, clear the filter |
 | `Tab` / `a` | this project / all projects |
@@ -108,10 +111,19 @@ stux runs its own tmux server (`tmux -L stux`), so your own tmux config is untou
 - Windows you open yourself go at the end.
 - stux keeps this order when sessions are created, reopened or removed, and when a window closes on its own.
 
-Inside a session every key goes to Claude, including `Esc`. To run a stux command, press the **leader** (`C-]`) and then:
+**Shell and Claude:** each session's tab holds up to two terminals in its worktree, a shell and Claude, and shows one at a time.
+- A new session starts with just the shell; Claude starts the first time you press the leader, then `c`.
+- The tab shows `$` while the shell is in front.
+- `exit` in the shell closes only the shell. If the shell was the only terminal, the session shows as `detached`, and `Enter` on the board reopens it.
+
+Inside a session every key goes to the shell or Claude, including `Esc`. To run a stux command, press the **leader** (`C-]`) and then:
 
 | Key | Action |
 |---|---|
+| `t` | the session's shell (opens one if it has none) |
+| `c` | the session's Claude (starts it, resuming the conversation if there is one) |
+| `o` | the other one: shell ⇄ Claude, like vim's `Ctrl-^` |
+| `z` | both side by side ⇄ one at a time |
 | `b` | back to the board |
 | `h` / `l` | previous / next window; a count first jumps further: `3 l` = three tabs right (wraps) |
 | `[` | scroll / copy mode (vi keys) |
@@ -126,9 +138,9 @@ Inside a session every key goes to Claude, including `Esc`. To run a stux comman
 | Key | Action |
 |---|---|
 | `r` | resume the conversation (or start it fresh if it never began) |
-| `s` | open a shell in the worktree; `exit` returns to the menu |
+| `s` | switch to the session's shell (leader `o` comes back) |
 | `d` | detach |
-| `x` | close the window (the worktree and branch stay; `stux rm` removes them) |
+| `x` | close Claude's terminal; the window closes too if there's no shell (the worktree and branch stay; `stux rm` removes them) |
 
 ## Configuration
 
@@ -139,6 +151,7 @@ leader = "C-]"
 claude_bin = "claude"
 claude_args = []                 # e.g. ["--permission-mode", "acceptEdits"]
 worktree_root = "~/.stux/worktrees"
+default_mode = "shell"           # what new sessions start with: "shell" or "claude"
 ```
 
 ## Development
