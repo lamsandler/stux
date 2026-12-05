@@ -223,8 +223,9 @@ fn leader_keys_are_bound_in_tmux() {
     );
     let table = e.tmux(&["list-keys", "-T", "stux"]);
     for (key, cmd) in [
-        (" h ", "previous-window"),
-        (" l ", "next-window"),
+        (" h ", "select-window -t :-#{?#{@stux_count}"),
+        (" l ", "select-window -t :+#{?#{@stux_count}"),
+        (" 3 ", "#{@stux_count}3"),
         (" d ", "detach-client"),
         (" ? ", "display-popup"),
     ] {

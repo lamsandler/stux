@@ -175,6 +175,8 @@ pub struct App {
     idx: usize,
     proj_sel: usize,
     pending_g: bool,
+    /// Vim-style count typed before a movement key (`3l`); 0 = none.
+    count: usize,
 }
 
 impl Default for App {
@@ -193,6 +195,7 @@ impl Default for App {
             idx: 0,
             proj_sel: 0,
             pending_g: false,
+            count: 0,
         }
     }
 }
@@ -584,8 +587,26 @@ impl App {
                 self.mode = Mode::Normal;
                 matches!(k.code, KeyCode::Char('F')).then_some(Action::Rm { id, force: true })
             }
-            Mode::Normal if self.projects_view => self.projects_key(k.code),
-            Mode::Normal => self.normal_key(k.code),
+            Mode::Normal => {
+                // Digits build a count (a leading 0 is not one, as in vim).
+                if let KeyCode::Char(d @ '0'..='9') = k.code
+                    && (d != '0' || self.count > 0)
+                {
+                    let d = d.to_digit(10).unwrap_or(0) as usize;
+                    self.count = (self.count * 10 + d).min(999);
+                    return None;
+                }
+                // Esc with a pending count only cancels the count.
+                if k.code == KeyCode::Esc && std::mem::take(&mut self.count) > 0 {
+                    return None;
+                }
+                let n = std::mem::take(&mut self.count).max(1);
+                if self.projects_view {
+                    self.projects_key(k.code, n)
+                } else {
+                    self.normal_key(k.code, n)
+                }
+            }
         }
     }
 
@@ -596,13 +617,19 @@ impl App {
         };
     }
 
-    fn projects_key(&mut self, code: KeyCode) -> Option<Action> {
+    /// The pending count, for the footer (0 = none).
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// `n`: the count typed before the key (1 without one); repeats the movement keys.
+    fn projects_key(&mut self, code: KeyCode, n: usize) -> Option<Action> {
         let rows = self.project_rows();
         let was_g = std::mem::take(&mut self.pending_g);
         let last = rows.len().saturating_sub(1);
         match code {
-            KeyCode::Char('j') | KeyCode::Down => self.proj_sel = (self.proj_sel + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => self.proj_sel = self.proj_sel.saturating_sub(1),
+            KeyCode::Char('j') | KeyCode::Down => self.proj_sel = (self.proj_sel + n).min(last),
+            KeyCode::Char('k') | KeyCode::Up => self.proj_sel = self.proj_sel.saturating_sub(n),
             KeyCode::Char('g') if was_g => self.proj_sel = 0,
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => self.proj_sel = last,
@@ -654,7 +681,7 @@ impl App {
         None
     }
 
-    fn normal_key(&mut self, code: KeyCode) -> Option<Action> {
+    fn normal_key(&mut self, code: KeyCode, n: usize) -> Option<Action> {
         let secs = self.sections();
         let was_g = std::mem::take(&mut self.pending_g);
         match code {
@@ -664,10 +691,11 @@ impl App {
             }
             KeyCode::Char('-') => return self.go_up(),
             KeyCode::Char('A') => self.add_project_mode(),
-            KeyCode::Char('h') | KeyCode::Left => self.move_left(),
-            KeyCode::Char('l') | KeyCode::Right => self.move_right(&secs),
-            KeyCode::Char('j') | KeyCode::Down => self.move_down(&secs),
-            KeyCode::Char('k') | KeyCode::Up => self.move_up(&secs),
+            // With a count, `h` stops at the left edge instead of leaving the view.
+            KeyCode::Char('h') | KeyCode::Left => (0..n).for_each(|_| self.move_left()),
+            KeyCode::Char('l') | KeyCode::Right => (0..n).for_each(|_| self.move_right(&secs)),
+            KeyCode::Char('j') | KeyCode::Down => (0..n).for_each(|_| self.move_down(&secs)),
+            KeyCode::Char('k') | KeyCode::Up => (0..n).for_each(|_| self.move_up(&secs)),
             KeyCode::Char('g') if was_g => (self.sec, self.idx) = (0, 0),
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => {
@@ -675,15 +703,19 @@ impl App {
                 self.idx = secs.last().map_or(0, |s| s.cards.len().saturating_sub(1));
             }
             KeyCode::Char('w') => {
-                if self.sec + 1 < secs.len() {
-                    (self.sec, self.idx) = (self.sec + 1, 0);
+                for _ in 0..n {
+                    if self.sec + 1 < secs.len() {
+                        (self.sec, self.idx) = (self.sec + 1, 0);
+                    }
                 }
             }
             KeyCode::Char('b') => {
-                if self.idx > 0 {
-                    self.idx = 0;
-                } else if self.sec > 0 {
-                    (self.sec, self.idx) = (self.sec - 1, 0);
+                for _ in 0..n {
+                    if self.idx > 0 {
+                        self.idx = 0;
+                    } else if self.sec > 0 {
+                        (self.sec, self.idx) = (self.sec - 1, 0);
+                    }
                 }
             }
             KeyCode::Enter | KeyCode::Char('i') => {
@@ -772,6 +804,38 @@ mod tests {
             View::All,
         );
         a
+    }
+
+    #[test]
+    fn counts_repeat_movement() {
+        let mut a = app();
+        a.projects_view = false;
+        key(&mut a, "2l");
+        assert_eq!((a.sec, a.idx), (0, 2));
+        key(&mut a, "5h"); // stops at the left edge, stays in the sessions view
+        assert_eq!((a.sec, a.idx), (0, 0));
+        assert!(!a.projects_view);
+        key(&mut a, "2j"); // row 2 of p1, then p2
+        assert_eq!((a.sec, a.idx), (1, 0));
+        key(&mut a, "2b");
+        assert_eq!((a.sec, a.idx), (0, 0));
+        key(&mut a, "12w"); // clamps at the last project
+        assert_eq!(a.sec, a.sections().len() - 1);
+        key(&mut a, "3\x1b"); // Esc cancels the count, doesn't go up
+        assert_eq!(a.count(), 0);
+        assert!(!a.projects_view);
+        key(&mut a, "0l"); // a leading 0 is not a count
+        assert_eq!(a.count(), 0);
+    }
+
+    #[test]
+    fn counts_in_projects_view() {
+        let mut a = app();
+        a.projects_view = true;
+        key(&mut a, "9j");
+        assert_eq!(a.proj_sel, a.project_rows().len() - 1);
+        key(&mut a, "2k");
+        assert_eq!(a.proj_sel, a.project_rows().len() - 3);
     }
 
     fn key(a: &mut App, keys: &str) -> Option<Action> {

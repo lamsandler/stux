@@ -251,7 +251,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | Key | Action |
 |---|---|
 | `b` | board |
-| `h` / `l` | previous / next session window |
+| `h` / `l` | previous / next session window; with a count (`<leader> 3 l`) jumps that many, wrapping |
 | `o` | parent orchestrator (if any) |
 | `s` | spec viewer for this worktree |
 | `[` | scroll / copy mode |

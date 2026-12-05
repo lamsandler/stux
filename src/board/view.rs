@@ -371,6 +371,12 @@ fn footer_line(app: &App, leader: &str) -> Line<'static> {
     if let Some(m) = &app.message {
         return Line::from(Span::styled(format!(" {m}"), ask));
     }
+    if app.count() > 0 && matches!(app.mode, Mode::Normal) {
+        return Line::from(vec![
+            Span::styled(format!(" {}", app.count()), ask),
+            Span::styled("  (count: then h j k l / w b · Esc cancels)", dim),
+        ]);
+    }
     match &app.mode {
         Mode::Filter => Line::from(format!(" /{}▏  (Enter keep · Esc clear)", app.filter)),
         Mode::NewName { project, name } => Line::from(vec![
@@ -607,13 +613,13 @@ fn render_card(f: &mut Frame, app: &App, i: usize, selected: bool, r: Rect) {
 fn render_help(f: &mut Frame, area: Rect, leader: &str) {
     let text = [
         "Projects".to_string(),
-        "  j / k, gg / G      move".into(),
+        "  j / k, gg / G      move (counts work: 3j)".into(),
         "  Enter / l          open the project's sessions".into(),
         "  n                  new session in that project".into(),
         "  A                  add a project; new dirs get git init (Tab completes)".into(),
         "  x                  unregister (only without sessions)".into(),
         "Sessions".into(),
-        "  h j k l / arrows   move (h at the left edge: up)".into(),
+        "  h j k l / arrows   move (h at the left edge: up); 3l, 2j, 2w …".into(),
         "  Esc / -            up to projects".into(),
         "  w / b, gg / G      next / previous project, first / last".into(),
         "  Enter / i          open session (detached: resume)".into(),
@@ -622,7 +628,7 @@ fn render_help(f: &mut Frame, area: Rect, leader: &str) {
         "Everywhere:  / filter · ? help · q detach".into(),
         String::new(),
         format!("Inside a session press {leader}, then:"),
-        "  b board · h / l windows · [ scroll · d detach".into(),
+        "  b board · h / l windows (3l: three right) · [ scroll · d detach".into(),
         String::new(),
         "any key closes this help".into(),
     ];

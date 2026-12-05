@@ -67,7 +67,7 @@ Plain `stux` opens the **board**, your home screen. It has two levels, and the h
 
 | Key | Action |
 |---|---|
-| `j` / `k`, `gg` / `G` | move |
+| `j` / `k`, `gg` / `G` | move (counts work: `3j`) |
 | `Enter` / `l` | open the project's sessions |
 | `n` | new session in that project (same flow as below) |
 | `A` | add a project: type a path (`~` works, `Tab` completes directories); a missing directory is created, a non-repo gets `git init`, and a repo without commits gets an empty initial commit. You land in its sessions view |
@@ -81,7 +81,7 @@ Plain `stux` opens the **board**, your home screen. It has two levels, and the h
 |---|---|
 | `Esc` / `-` | up to the projects list (`Esc` clears an active filter first) |
 | `h` `j` `k` `l` / arrows | move; `h` at the left edge also goes up |
-| `gg` / `G` | first / last session |
+| `gg` / `G` | first / last session. Movement keys take a count: `3l`, `2j`, `2w` |
 | `w` / `b` | next / previous project |
 | `Enter` / `i` | open the session; detached sessions (e.g. after a reboot) are resumed |
 | `r` | resume or reopen a detached or exited session |
@@ -113,7 +113,7 @@ Inside a session every key goes to Claude, including `Esc`. To run a stux comman
 | Key | Action |
 |---|---|
 | `b` | back to the board |
-| `h` / `l` | previous / next window |
+| `h` / `l` | previous / next window; a count first jumps further: `3 l` = three tabs right (wraps) |
 | `[` | scroll / copy mode (vi keys) |
 | `d` | detach (sessions keep running) |
 | `?` | help |
