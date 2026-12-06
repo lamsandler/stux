@@ -9,7 +9,7 @@ It's a personal setup, but suggestions are welcome: open an issue.
 Needs tmux 3.2+, git 2.20+, Rust 1.89+ and `claude` on your PATH (macOS or Linux).
 
 ```sh
-git clone <this repo> && cd stux
+git clone https://github.com/lamsandler/stux && cd stux
 cargo install --path .
 ```
 

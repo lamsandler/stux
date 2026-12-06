@@ -6,6 +6,7 @@ rust-version = "1.89"
 description = "A minimalistic tmux environment for agentic development: Claude Code sessions on git worktrees"
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/lamsandler/stux"
 keywords = ["tmux", "claude", "git-worktree", "agents", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 
