@@ -10,6 +10,8 @@ stux new fix-login --prompt "fix the login redirect"   # new worktree + branch s
 stux new                                               # a session with a generated name; opens a shell in its worktree
 stux new spike --claude                                # start Claude right away, without a prompt
 stux new docs --no-attach                              # create without switching to it
+stux new spike --base develop                          # branch from develop instead of the base branch
+stux new tmp --shell                                   # shell only, even if default_mode = "claude"
 stux ls                                                # ID  NAME  PROJECT  BRANCH  STATUS
 stux ls --json                                         # same, machine-readable
 stux                                                   # open the board (scoped to this repo's project)
@@ -38,7 +40,7 @@ stux new try-b --resume 3f2a --fork       # continue a copy; the original stays 
 
 - **Projects:** the repo you run `stux new` in is registered automatically.
 - **Worktrees:** each one lives in `~/.stux/worktrees/<project>/<name>` on branch `stux/<name>`. If a name is taken, stux adds `-2`, `-3`, and so on.
-- **Statuses** in `stux ls`: `running`, `exited`, `detached` (no window), `trust?`.
+- **Statuses** in `stux ls`: `shell` (only the shell is open), `running`, `exited`, `detached` (no window), `trust?`.
 - **Workspace trust:** Claude asks you to trust every new worktree (`ls` shows `trust?`). Attach and choose **Yes, I trust this folder**; the default, *No, exit*, quits Claude, and stux never answers for you.
 
 ## The board

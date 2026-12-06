@@ -3,11 +3,11 @@
 > A small terminal front-end for running many Claude Code sessions, each on its own
 > git worktree, with a vim-driven board and a one-key spec viewer.
 
-Status: **v1.0, approved** (tech lead review round 3). Nothing is implemented yet.
+Status: design spec, implemented through M1 plus terminal and copy mode. For current behaviour see [USAGE.md](USAGE.md).
 Target env: macOS / Linux, tmux ≥ 3.2 (dev box: tmux 3.6b), Claude Code CLI 2.1.x, git ≥ 2.20, Rust 1.96 / edition 2024.
 
 ```sh
-cargo install stux
+cargo install --path .
 cd myrepo && stux new fix-login --prompt "fix the login redirect"
 C-] b      # board
 ```
@@ -230,7 +230,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `w` / `b` | next / previous project section (`b` goes to the start of the current section first) |
 | `Enter` / `i` | open the selected session; a detached one is resumed in a new window |
 | `r` | resume / reopen: detached → new window; exited → `r` in its exit menu; dead pane → respawn |
-| `n` | new session in the selected section's project: an inline prompt asks for the name (empty = generated); the second step is either an optional prompt or, after `Tab` (prompt ⇄ resume), a list of the project's recorded conversations (§5.4) |
+| `n` | new session in the selected section's project: an inline prompt asks for the name (empty = generated); the second step is either an optional prompt or, after `Tab` (prompt ⇄ resume), a list of the project's recorded conversations (§5.5) |
 | `x` | remove: `y/N`; a dirty worktree is refused, then `F` forces and any other key cancels |
 | `/` , `Esc` | filter by name, branch or id (empty sections are hidden while filtering); `Esc` clears it |
 | `Tab` / `a` | toggle scope: selected project ↔ all projects |
@@ -238,7 +238,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `q` | detach the client |
 | `s`, `p` | (M2) spec viewer, full-width preview |
 
-**`n` → resume step** (§5.4)
+**`n` → resume step** (§5.5)
 
 | Key | Action |
 |---|---|
@@ -253,7 +253,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 |---|---|
 | `b` | board |
 | `h` / `l` | previous / next session window; with a count (`<leader> 3 l`) jumps that many, wrapping |
-| `t` / `c` | the session's shell / Claude pane, created on first use (§5.5) |
+| `t` / `c` | the session's shell / Claude pane, created on first use (§5.4) |
 | `o` | the other pane: shell ⇄ Claude (vim `Ctrl-^`) |
 | `z` | both panes side by side ⇄ one zoomed |
 | `p` | parent orchestrator (if any; M3, moved from `o`) |
@@ -265,7 +265,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 | `?` | help popup |
 | `C-]` | send a literal `C-]` |
 
-### 5.5 Terminal mode (shell and Claude panes)
+### 5.4 Terminal mode (shell and Claude panes)
 
 - **Layout:** a session window holds up to two panes in the worktree.
   - The `claude` pane runs `stux _run`; the `shell` pane runs `stux _shell`, which tags itself and execs `$SHELL` as a login shell.
@@ -279,7 +279,7 @@ stux never binds `Esc`. Claude uses it for interrupt and rewind, and in vim inpu
 - **Status:** a window without a Claude pane is `shell`. Trust detection reads Claude's pane; board previews show the visible pane.
 - **Leader keys:** `t`, `c` and `o` call `stux _focus <shell|claude|other> #{pane_id}` via `run-shell -b`; errors go to the status line.
 
-### 5.4 Resuming a conversation from the board
+### 5.5 Resuming a conversation from the board
 
 The `n` flow's second step has two modes, toggled with `Tab`: **prompt** and **resume**.
 

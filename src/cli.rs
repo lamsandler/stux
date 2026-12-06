@@ -35,8 +35,9 @@ Board, sessions level:
 Both levels: / filter (Esc clears) · ? help · q detach (everything keeps running)
 
 Inside a session, press the leader, then:
-  b  back to the board      h / l  previous / next window
-  [  scroll (vi keys)       d      detach           ?  help
+  t / c  shell / Claude     o      toggle them      z  side by side
+  b      board              h / l  prev / next tab  d  detach
+  [      copy mode (vim)    ]      paste            ?  all keys
 
 The leader defaults to C-]. Change it in ~/.stux/config.toml (or $STUX_HOME/config.toml):
   leader = \"C-a\"";
