@@ -3,8 +3,11 @@ name = "stux"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "A tmux-backed multiplexer for Claude Code sessions on git worktrees"
+description = "A minimalistic tmux environment for agentic development: Claude Code sessions on git worktrees"
 license = "MIT"
+readme = "README.md"
+keywords = ["tmux", "claude", "git-worktree", "agents", "tui"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow = "1.0"
